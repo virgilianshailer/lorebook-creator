@@ -394,6 +394,29 @@ def no_role(c):
     check('userRoleDescription' not in c.page.content(), 'role description field still rendered')
     check('userRole' not in c.lbc(), 'userRole still in state')
 
+
+@scenario
+def translation_keeps_tags(c):
+    """With translation on, only inner text is translated; originals kept for export."""
+    reset()
+    def fake_translate(route):
+        body = json.loads(route.request.post_data or '{}')
+        route.fulfill(status=200, content_type='text/plain', body=str(body.get('text', '')).upper())
+    c.page.route('**/api/translate/**', fake_translate)
+    try:
+        c.set_data({'_translated': True})
+        queue(GEN_REPLY)
+        click_generate(c)
+        es = c.lbc()['entries']
+        loc = next(e for e in es if e['category'] == 'Location')
+        check(loc['content'].startswith('<lore name="Ashfall Docks" type="Location">'), 'tags translated: %s' % loc['content'][:60])
+        check('ASHFALL DOCKS IS WHERE' in loc['content'], 'inner text not translated: %s' % loc['content'][:120])
+        check(loc['_origContent'].startswith('<lore name="Ashfall Docks" type="Location">\n*Ashfall Docks is where'), 'original lost')
+        check(loc['_origComment'] == 'Ashfall Docks', 'original title lost')
+    finally:
+        c.page.unroute('**/api/translate/**')
+        c.set_data({'_translated': False})
+
 # ---------- runner ----------
 def main(names):
     if names == ['all']: names = list(SCENARIOS)

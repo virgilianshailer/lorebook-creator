@@ -1,5 +1,5 @@
 /*
- *  LoreBook Creator v1.16.0 — SillyTavern Extension
+ *  LoreBook Creator v1.17.0 — SillyTavern Extension
  *  Create World Info / LoreBook entries via LLM with simple & advanced modes.
  *  Full translation support via Chat Translation extension.
  *  Template loading, era/type/scale parameters, per-field LLM generation,
@@ -18,6 +18,9 @@
  *       Build lorebook from lore, Auto-categorize, parent entries, blank entry.
  *  Added v1.16: openMerge bridge — sibling extensions (Lore Atlas, Character
  *       Library) can open the Merge Workspace with two ST worlds pre-loaded.
+ *  v1.17: isolated generation (generateRaw), shared style guide, <npc>/<lore>
+ *       entry standard and tagged replies, Improve, Convert, Fill fields,
+ *       extension-set entry settings, user role removed.
  */
 
 import {
@@ -25,7 +28,7 @@ import {
     OPT as LBC_OPT, estTokens as lbcEstTokens, entryTokens as lbcEntryTokens, tierFor as lbcTierFor,
     standardIssues as lbcStandardIssues, deriveSettings as lbcDeriveSettings, targetFor as lbcTargetFor,
 } from './lib/wiring.js';
-import { parseBlocks, wrapForContext, attrText, isStandardContent } from './lib/blocks.js';
+import { parseBlocks, wrapForContext, attrText, isStandardContent, mapInnerText } from './lib/blocks.js';
 import { STYLE_GUIDE_VERSION, DEFAULT_STYLE_GUIDE, DATA_GUIDE, FIELD_GUIDE, buildLoreSystem } from './lib/guides.js';
 
 /* ══════════════════════════════════════
@@ -774,7 +777,7 @@ async function translateAllEntries() {
         var e = lbcData.entries[i];
         if (e._origContent === undefined) e._origContent = e.content;
         if (e._origComment === undefined) e._origComment = e.comment;
-        e.content = await tr(e._origContent);
+        e.content = await mapInnerText(e._origContent, tr);
         e.comment = await tr(e._origComment);
     }
     /* Also translate world fields display */
@@ -1091,7 +1094,7 @@ async function translateEntryIfNeeded(entry) {
     if (!lbcData._translated || !translateFn) return entry;
     entry._origContent = entry.content;
     entry._origComment = entry.comment;
-    entry.content = await tr(entry.content);
+    entry.content = await mapInnerText(entry.content, tr);   // tags stay as written
     entry.comment = await tr(entry.comment);
     return entry;
 }
@@ -4377,7 +4380,7 @@ async function lbcOpenMergeWorlds(p) {
 
 function exposeLBCApi() {
     window.LorebookCreator = {
-        version: '1.16.0',
+        version: '1.17.0',
         open: function () { togglePanel(true); },
         close: function () { togglePanel(false); },
         openWorld: lbcOpenWorld,

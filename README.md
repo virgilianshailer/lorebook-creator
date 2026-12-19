@@ -16,10 +16,9 @@ It's the worldbuilding companion to **[Character Creator](https://github.com/vir
 
 - **Two creation modes** — a one-box **Simple** mode (type an idea, get a whole LoreBook) and a tabbed **Advanced** mode (*Overview, World, Lore, Entries, Export*) for full control
 - **Guided worldbuilding parameters** — pick a **world type** (Realistic, Fantasy, Sci-Fi, Horror, Post-Apocalyptic, Urban Fantasy, Steampunk, Mythological, or Custom), an **era** (Prehistoric → Far Future, plus Timeless and Custom), and a **scale** that controls how many entries are generated (Micro 5–10 → Epic 55–80+)
-- **Your place in the world** — set the **user role** (Observer, Participant, Key Player, Ruler, Godlike) so the lore is framed around how you'll actually role-play in it
 - **Rich world fields** — tone, themes, main conflict, geography, factions, magic system, tech level, history and core rules, each individually generatable
 - **14 entry categories** — Core Rule, Core Concept, Character, Faction, Location, Item / Artifact, Event / History, Magic / Technology, Creature / Species, Culture / Custom, Organization, Lore / Legend, RP Prompt, Supplementary — plus **custom categories** you define yourself, which become reusable one-click buttons
-- **Per-field LLM tools** — 🎲 **Generate**, ➕ **Add More / Extend** (append new entities to an existing field), and ✨ **Enhance & Expand** (rewrite a field or entry in more depth)
+- **Per-field LLM tools** — 🎲 **Generate**, ➕ **Add More / Extend** (append new entities to an existing field), and ✨ **Improve** (tighten a field, or rewrite an entry into the standard within its token target)
 - **Parent entries** — pick existing entries as source material for a new one, so it is generated *from* them and stays interlinked instead of free-floating
 - **Blank entry** — add an empty entry and write it by hand, no generation involved
 - **🔒 Field & section locking** — lock any field or entry and the LLM treats it as fixed context it must build around, so regenerating the rest never overwrites your choices
@@ -32,7 +31,8 @@ It's the worldbuilding companion to **[Character Creator](https://github.com/vir
 - **✏️ LLM Edit** — describe an edit in plain language (*"rename the cult to Ashen Choir everywhere"*) and review every proposed change in a before/after diff before it lands
 - **📖 Build a lorebook from lore** — select entries you already have and grow a new book out of them: deep-dive, spin-off, or pure restructure
 - **🏷️ Auto-categorize** — let the LLM assign the best category to every entry, cleaning up inconsistent or duplicate categories without rewriting the entries themselves
-- **🪄 Reconstruct fields from entries** — analyze the current entries and auto-fill the Overview / World / Lore fields; great after importing a book that has no high-level description. Locked fields are preserved.
+- **🪄 Fill fields** — derive the Overview / World / Lore fields from the full text of your entries (or from your idea when there are none). Fills empty fields by default, never touches locked ones, and shows every value for review before applying it.
+- **🧱 Convert to standard** — rewrite older entries into `<npc>` / `<lore>` blocks in batches, with a before/after review per entry. Keys and settings are kept.
 
 ### Output
 
@@ -41,7 +41,8 @@ It's the worldbuilding companion to **[Character Creator](https://github.com/vir
 - **One-click import** — sends the LoreBook straight to SillyTavern via the World Info API, with an automatic JSON download as a fallback
 - **📄 Template loading** — paste a template to steer the structure, tone and conventions of the generated world
 - **🌍 Built-in translation** — translate the whole UI *and* generated content into your SillyTavern UI language via the Chat Translation extension, while keeping the original English for export
-- **Persona-safe generation** — explicitly prevents your User Persona and active character description from leaking into the worldbuilding output
+- **Isolated generation** — every request contains only LoreBook Creator's own instructions and task: no character card, persona, chat history, World Info, Author's Note, main prompt or post-history instructions
+- **Persona-agnostic books** — entries never define {{user}}, so a book works with whatever persona you bring
 - **Right-drawer or center-modal** UI, plus a chat-bar button to open the panel
 
 ---
@@ -97,16 +98,16 @@ Already have a lorebook? Use **📂 Load LoreBook**, then go straight to step 5.
 Idea or world form                     Existing World Info JSON
         ↓                                        ↓
 LLM writes the world overview +         Loaded into the editor as
-a scaled set of entries — respecting    fully editable entries
-locked fields, shielded from your                ↓
-User Persona / character description    Audit · LLM Edit · Merge · Build from lore
+a scaled set of entries — following    fully editable entries
+the style guide, respecting locked               ↓
+fields, sent without your chat context  Audit · Convert · LLM Edit · Merge · Build from lore
         ↓                                        ↓
         └────────────────┬───────────────────────┘
                          ↓
-   Entries are normalized: title, category, primary + secondary keywords,
-      position / order / constant / probability / depth / group / recursion flags
+   The model writes <npc>/<lore> blocks: name, category, keywords, content.
+   The extension sets order / position / constant / recursion flags itself.
                          ↓
-   Review & refine: regenerate, edit, expand (✨) or extend (➕); lock what you keep
+   Review & refine: regenerate, edit, improve (✨) or extend (➕); lock what you keep
                          ↓
    (optional) Translate UI and content via Chat Translation (original kept for export)
                          ↓
@@ -114,7 +115,7 @@ User Persona / character description    Audit · LLM Edit · Merge · Build from
       (with download fallback)
 ```
 
-The **scale** setting decides roughly how many entries the model aims for, and the **world type / era / user role** steer their content and framing. Core Rules and Core Concepts are emitted as high-order, recursion-protected entries so they always take precedence over incidental lore.
+The **scale** setting decides roughly how many entries the model aims for, and the **world type / era** steer their content. Order follows a category ladder (Core Rule 1000 → Supplementary 100), so when the World Info budget runs out the least important lore is dropped first.
 
 ---
 
@@ -124,15 +125,15 @@ The **scale** setting decides roughly how many entries the model aims for, and t
 
 **Advanced mode** exposes five tabs:
 
-- **🌍 Overview** — the core premise: world type, era, scale, your role, tone and themes.
+- **🌍 Overview** — the core premise: world type, era, scale, tone and themes, plus **Fill fields**.
 - **🗺️ World** — the setting's bones: geography, factions, magic system, tech level, history.
 - **📜 Lore** — main conflict, core rules and the deeper narrative material.
-- **📋 Entries** — the full entry list with category filtering; generate, regenerate, edit, expand, extend, lock or delete individual entries. This is also where **Audit**, **Optimize**, **Auto-categorize**, **Reconstruct Fields** and **Build lorebook from lore** live.
+- **📋 Entries** — the full entry list with category filtering; generate, regenerate, edit, expand, extend, lock or delete individual entries. This is also where **Fill fields**, **Convert to standard**, **Auto-categorize**, **Audit**, **Optimize** and **Build lorebook from lore** live.
 - **💾 Export** — import to SillyTavern or download the World Info JSON.
 
 A footer action, **📂 Load LoreBook**, is always available: pick a previously exported (or any SillyTavern) World Info JSON and it loads into the editor as fully editable entries. This is different from **Template**, which only uses a file as a style reference for new generation.
 
-Every generatable field carries 🎲 (generate), ➕ (add more) and ✨ (enhance) controls, plus a 🔒 lock.
+Every generatable field carries 🎲 (generate), ➕ (add more) and ✨ (improve) controls, plus a 🔒 lock. With entries loaded, these read the relevant entries too (🎲 Geography reads your Locations, for example).
 
 ---
 
@@ -157,6 +158,9 @@ Most broken lorebooks are not badly written — they are badly *wired*. An entry
 | `short_key` | info | A ≤4-character key without `matchWholeWords` matches inside other words |
 | `dupe_key_self` | info | The same key listed twice in one entry |
 | `dead_depth` | info | `depth` only applies to position 4 (@D) |
+| `user_specific` | warn | The entry mentions {{user}} or addresses "you" (outside RP Prompts) — the book is no longer persona-agnostic |
+| `nonstandard_format` | info | Entries not yet in `<npc>` / `<lore>` blocks — use **Convert to standard** |
+| `over_target` | info | A standard entry above its category's token target — **Improve** (✨) tightens it |
 
 **Auto-Fix** applies only the unambiguous repairs — enable/disable `selective`, set `preventRecursion`, set `matchWholeWords`, de-duplicate keys, group suspected duplicates, and re-space `order` values along a category priority ladder (Core Rule 1000 → Supplementary 100) so budget truncation drops the least important lore first.
 
@@ -193,7 +197,43 @@ Set a target entry count, optionally a name and a focus directive, and click **B
 
 ## LLM Edit
 
-Describe the change in plain language — *"rename the cult to Ashen Choir everywhere"*, *"add that the ritual only works on a new moon"* — and the LLM proposes edits across the affected entries. Every change is shown as a before/after diff with a checkbox; uncheck anything you don't want and click **Apply**. Only what you asked for changes.
+Describe the change in plain language — *"rename the cult to Ashen Choir everywhere"*, *"add that the ritual only works on a new moon"* — and the LLM returns the edited entry. The changed title, keys and content are shown as a before/after diff with a checkbox; uncheck anything you don't want and click **Apply**. Order, position and other settings are never changed by the LLM.
+
+---
+
+## Entry Standard & Style Guide
+
+Every entry's content is one tagged block with Markdown inside, the same standard as **[NPC Forge](https://github.com/jrmoontech/SillyTavern-NPC-Forge)**:
+
+```
+<npc name="Mara Quill">
+*A rookie diver with something to prove.*
+- **Basics:** woman, 24, Ashfall Docks, salvage diver, Brine Compact
+...
+## Relationships
+- **Mara → Nolan Reyes:** her crew boss
+</npc>
+
+<lore name="Ashfall Docks" type="Location">
+*Ashfall Docks is where the salvage guilds settle their debts.*
+- **Controlled by:** Brine Compact
+...
+</lore>
+```
+
+Characters use NPC Forge's **Condensed** layout by default (switch to **Full** in the settings). Named boundaries keep details from bleeding between entries when many fire at once, and the exported file is still ordinary World Info JSON.
+
+The **style guide** is sent as the system message with every lore-writing request. It covers the format, a token target per category, keyword rules, recursion, what to avoid, and the persona rule: entries never give {{user}} an appearance, role, history or relationships, and never address "you" outside RP Prompts. You can edit it in **Extensions → LoreBook Creator** and restore the default at any time.
+
+**Settings:**
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Response length | 4096 | Tokens per LoreBook Creator request; 0 uses your connection preset. Raise it if large batches get cut off. |
+| Character layout | Condensed | NPC Forge layout for generated characters (Condensed ≈150–300 tokens, Full ≈400–700). |
+| Style guide | built in | The rules above; edit freely, **Restore default** to go back. |
+
+**What gets sent.** LoreBook Creator calls SillyTavern's raw generation, so each request holds only its own system message and task. On Text Completion APIs your instruct template still formats those two parts; nothing from your chat is added.
 
 ---
 
@@ -231,7 +271,11 @@ There is also a **To English** action next to the idea box: write your premise i
 
 **The model invents details about me or my current character**
 
-- LoreBook Creator already blocks User Persona and character-description injection. If stray details still appear, lock the affected fields or remove the persona context from your prompt and regenerate.
+- Since 1.17.0 nothing from your chat, persona or card is sent at all. If an older book still describes {{user}}, run **Audit**: `user_specific` lists those entries, and LLM Edit can rewrite them.
+
+**Large generations come back cut off**
+
+- Raise **Response length** in the extension settings. Complete entries are kept and the status line counts the ones that were cut off.
 
 **Import didn't appear in World Info**
 
@@ -243,7 +287,7 @@ There is also a **To English** action next to the idea box: write your premise i
 
 **An entry came out wrong**
 
-- Use the per-entry **regenerate**, edit it directly, or **Enhance & Expand** (✨) for a richer rewrite. Lock the entries you're happy with first so they aren't touched.
+- Use the per-entry **regenerate**, edit it directly, or **Improve** (✨) to rewrite it into the standard within its token target. Lock the entries you're happy with first so they aren't touched.
 
 **Too many / too few entries**
 
@@ -256,6 +300,18 @@ There is also a **To English** action next to the idea box: write your premise i
 ---
 
 ## Version History
+
+**1.17.0**
+
+- **Isolated generation** — requests use SillyTavern's raw generation: no card, persona, chat history, World Info, Author's Note, main prompt or post-history instructions.
+- **Entry standard** — `<npc>` (NPC Forge layouts) and `<lore name type>` blocks with Markdown inside; the model replies in the same blocks, so one malformed entry no longer loses a whole batch.
+- **Style guide** — editable system message with token targets, keyword and recursion rules, and the persona rule; generator and Audit share the same rules.
+- **Extension-set settings** — order, position, always-on and recursion flags come from the category ladder, not from the model. Constant Core Rules are no longer placed at @Depth.
+- **Improve** replaces Enhance & Expand; **Convert to standard** rewrites older entries with review; **LLM Edit** returns whole entries.
+- **Fill fields** replaces Generate All Fields and Reconstruct Fields: reads full entries, fills empty fields by default, reviews before applying. 🎲 ✨ ➕ read the relevant entries.
+- **User role removed** — books are persona-agnostic by design.
+- New Audit checks: `user_specific`, `nonstandard_format`, `over_target`.
+- Translation display now translates only the text inside the tags.
 
 **1.15.0** — everything below landed since 1.4.0.
 
