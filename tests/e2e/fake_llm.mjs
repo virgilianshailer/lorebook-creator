@@ -40,6 +40,7 @@ http.createServer(async (req, res) => {
         const body = JSON.parse((await readBody(req)) || '{}');
         requests.push(body);
         const text = queue.length ? queue.shift() : 'OK';
+        if (text === '__HTTP500__') return json(res, 500, { error: { message: 'simulated failure' } });
         if (body.stream) {
             res.writeHead(200, { 'Content-Type': 'text/event-stream' });
             res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: text } }] })}\n\n`);

@@ -79,6 +79,7 @@ async () => {
   const main = oai.prompts.find(p => p.identifier === 'main'); main.content = 'MAINPROMPTMARKER write the reply.';
   const phi = oai.prompts.find(p => p.identifier === 'jailbreak'); phi.content = 'PHIMARKER stay in character.';
   ctx.powerUserSettings.persona_description = 'PERSONAMARKER the player persona.';
+  oai.openai_max_context = 128000;
   await ctx.saveSettingsDebounced();
   // character
   let idx = ctx.characters.findIndex(c => c.name === 'Marker Char');
@@ -147,6 +148,8 @@ def isolation(c):
     leaked = [m for m in MARKERS if m in txt]
     check(not leaked, 'leaked into extension request: %s' % leaked)
     check('drowned city' in txt, 'idea missing from prompt')
+    check('Marker Char' not in txt, 'character name substituted into the request (macro expansion)')
+    check('{\u200b{user}}' in body['messages'][0]['content'], 'style guide {{user}} rule was macro-expanded')
     check('REPLY FORMAT' in body['messages'][0]['content'], 'style guide not in system message')
     check(body.get('max_tokens') == 4096, 'max_tokens %s' % body.get('max_tokens'))
 
@@ -264,13 +267,15 @@ def improve(c):
     """✨ Improve rewrites a bloated legacy entry into a standard block; settings stay."""
     reset()
     show_entries(c, [LEGACY('Salt Market', 'Location', ('The market is very big and grand and old. ' * 120).strip())])
-    queue('<lore name="Salt Market" type="Location" keys="salt market, the market">\n*Salt Market is a raft bazaar.*\n- **Trades:** salvage\n</lore>')
+    queue('<lore name="Salt Market Bazaar" type="Location" keys="bazaar" secondary="">\n*Salt Market is a raft bazaar.*\n- **Trades:** salvage\n</lore>')
+    c.set_data({'entries': [dict(c.lbc()['entries'][0], keysecondary=['rafts'], selective=True)]})
     c.page.click('.lbc-entry-enhance[data-idx="0"]')
     c.wait_status('success')
     e = c.lbc()['entries'][0]
     check(e['content'].startswith('<lore name="Salt Market" type="Location">') and 'raft bazaar' in e['content'], e['content'][:80])
     check(e['order'] == 777, 'order changed to %s' % e['order'])
-    check(e['key'] == ['salt market', 'the market'], 'keys %s' % e['key'])
+    check(e['key'] == ['salt market'] and e['keysecondary'] == ['rafts'] and e['selective'] is True, 'keys changed: %s %s' % (e['key'], e['keysecondary']))
+    check(e['comment'] == 'Salt Market', 'title changed to %s' % e['comment'])
     user = requests()[-1]['messages'][1]['content']
     check('80–250' in user, 'Improve prompt lacks the category target')
     check('<entry title="Salt Market">' in user, 'current entry not sent wrapped')
@@ -331,7 +336,7 @@ def fill_fixture(c, entries=True):
     c.set_data({'locked': {'tone': True}})
     ents = []
     if entries:
-        rule = '<lore name="Law of Salvage" type="Core Rule">\n' + ('Salvage law clause. ' * 600) + 'COREEND\n</lore>'
+        rule = '<lore name="Law of Salvage" type="Core Rule">\n' + ('Salvage law clause. ' * 800) + 'COREEND\n</lore>'
         ents = [LEGACY('Law of Salvage', 'Core Rule', rule, 1000), LEGACY('Ashfall Docks', 'Location', 'DOCKMARK harbor of rafts.', 560),
                 LEGACY('Brine Compact', 'Faction', 'A guild.', 660), LEGACY('Mara Quill', 'Character', 'A diver.', 460),
                 LEGACY('Old Flood', 'Event / History', 'The flood.', 350)]
@@ -416,6 +421,80 @@ def translation_keeps_tags(c):
     finally:
         c.page.unroute('**/api/translate/**')
         c.set_data({'_translated': False})
+
+
+@scenario
+def improve_keeps_macros_and_skips_echo(c):
+    """{{char}} reaches the model unexpanded and comes back intact; an echoed copy of the entry is not picked."""
+    reset()
+    cur = '<lore name="Old Pier" type="Location">\n*{{char}} once fished here.*\n</lore>'
+    show_entries(c, [LEGACY('Old Pier', 'Location', cur)])
+    echo = cur.replace('{{', '{\u200b{')
+    queue(echo + '\n<lore name="Old Pier" type="Location" keys="old pier">\n*Old Pier is where {\u200b{char}} once fished; now a ruin.*\n</lore>')
+    c.page.click('.lbc-entry-enhance[data-idx="0"]')
+    c.wait_status('success')
+    e = c.lbc()['entries'][0]
+    check('now a ruin' in e['content'], 'picked the echoed block: %s' % e['content'][:80])
+    check('{{char}}' in e['content'] and '\u200b' not in e['content'], 'macro not restored: %r' % e['content'][:80])
+    user = requests()[-1]['messages'][1]['content']
+    check('Marker Char' not in user and '{\u200b{char}}' in user, 'macro expanded in request')
+
+@scenario
+def layout_per_entry(c):
+    """A Full-layout character is improved with the Full layout; the editor can pick Full for one entry."""
+    reset()
+    full = '<npc name="Mara Quill">\n*Hook.*\n## Overview\n- **Role:** diver\n</npc>'
+    cond = '<npc name="Nolan Reyes">\n*Boss.*\n- **Basics:** man\n</npc>'
+    show_entries(c, [LEGACY('Mara Quill', 'Character', full), LEGACY('Nolan Reyes', 'Character', cond)])
+    queue('<npc name="Mara Quill">\n*Hook, tightened.*\n## Overview\n- **Role:** diver\n</npc>')
+    c.page.click('.lbc-entry-enhance[data-idx="0"]'); c.wait_status('success')
+    check('## Appearance' in requests()[-1]['messages'][0]['content'], 'Full entry improved with the Condensed layout')
+    c.page.click('.lbc-entry-edit[data-idx="1"]')
+    c.page.select_option('#lbc-ed-layout', 'full')
+    queue('<npc name="Nolan Reyes">\n*Boss.*\n## Overview\n- **Role:** boss\n</npc>')
+    c.page.click('#lbc-editor-enhance'); c.wait_status('success')
+    check('## Appearance' in requests()[-1]['messages'][0]['content'], 'editor layout choice ignored')
+
+@scenario
+def convert_survives_failed_batch(c):
+    """One failed batch doesn't lose the others."""
+    reset()
+    ents = [LEGACY('Old %d' % i, 'Faction', 'Text %d.' % i, 660 - i * 10) for i in range(7)]
+    show_entries(c, ents, mode='advanced')
+    queue('__HTTP500__', '<lore name="Old 6" type="Faction" keys="old 6" ref="0">\n*Six std.*\n</lore>')
+    c.page.click('.lbc-convert-btn')
+    c.page.wait_for_selector('#lbc-cv-apply', state='visible', timeout=60000)
+    check(c.page.locator('.lbc-cv-cb').count() == 1, 'expected the surviving batch')
+    check('6' in c.page.inner_text('#lbc-cv-modal .lbc-le-hint'), 'failed count not reported')
+    c.page.click('#lbc-cv-apply')
+    check('Six std.' in c.lbc()['entries'][6]['content'], 'surviving batch not applied')
+
+@scenario
+def fill_respects_context_size(c):
+    """Fill fields shrinks its entry digest to fit a small context."""
+    reset(); fill_fixture(c)
+    old = c.js('() => SillyTavern.getContext().chatCompletionSettings.openai_max_context')
+    c.js('() => { SillyTavern.getContext().chatCompletionSettings.openai_max_context = 8192; }')
+    try:
+        run_fill(c)
+        user = requests()[-1]['messages'][1]['content']
+        check('COREEND' not in user, '3000-token entry sent into an 8k context')
+        check('omitted' in user, 'omission not noted')
+        check('DOCKMARK' in user, 'small entries should still fit')
+    finally:
+        c.js('v => { SillyTavern.getContext().chatCompletionSettings.openai_max_context = v; }', old)
+
+@scenario
+def expand_character_filter_retags(c):
+    """Expand under the Character filter stores <npc> blocks even if the model wrote <lore>."""
+    reset()
+    show_entries(c, [LEGACY('Mara Quill', 'Character', '<npc name="Mara Quill">\n*x*\n</npc>')], mode='advanced')
+    c.page.click('.lbc-cat-chip[data-cat="Character"]')
+    queue('<lore name="Tobin Vale" type="Location" keys="tobin">\n*A smuggler.*\n</lore>')
+    c.page.click('#lbc-f-expand')
+    c.page.wait_for_function('() => !document.querySelector("#lbc-f-expand").disabled', timeout=30000)
+    e = next(x for x in c.lbc()['entries'] if x['comment'] == 'Tobin Vale')
+    check(e['category'] == 'Character' and e['content'].startswith('<npc name="Tobin Vale">') and e['content'].endswith('</npc>'), e['content'][:60])
 
 # ---------- runner ----------
 def main(names):

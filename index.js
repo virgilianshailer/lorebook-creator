@@ -28,7 +28,7 @@ import {
     OPT as LBC_OPT, estTokens as lbcEstTokens, entryTokens as lbcEntryTokens, tierFor as lbcTierFor,
     standardIssues as lbcStandardIssues, deriveSettings as lbcDeriveSettings, targetFor as lbcTargetFor,
 } from './lib/wiring.js';
-import { parseBlocks, wrapForContext, attrText, isStandardContent, mapInnerText } from './lib/blocks.js';
+import { parseBlocks, wrapForContext, attrText, isStandardContent, mapInnerText, pickBlock, innerOf, buildBlock } from './lib/blocks.js';
 import { STYLE_GUIDE_VERSION, DEFAULT_STYLE_GUIDE, DATA_GUIDE, FIELD_GUIDE, buildLoreSystem } from './lib/guides.js';
 
 /* ══════════════════════════════════════
@@ -95,9 +95,17 @@ function lbcRawGen() {
 
 function lbcHasLLM() { return !!lbcRawGen(); }
 
-function lbcLoreSystem() {
-    return buildLoreSystem(lbcSettings && lbcSettings.styleGuide, lbcSettings && lbcSettings.characterLayout);
+function lbcLoreSystem(layout) {
+    return buildLoreSystem(lbcSettings && lbcSettings.styleGuide, layout || (lbcSettings && lbcSettings.characterLayout));
 }
+
+/* SillyTavern runs macro substitution on raw prompts ({{user}} → your persona's
+   name, {{char}} → the character's, {{random}}, {{getvar}} …). LoreBook Creator
+   must send them literally, so "{{" is broken with a zero-width space on the
+   way out and restored in the reply. */
+var LBC_ZWSP_OPEN = '{\u200B{';
+function lbcProtectMacros(s) { return String(s || '').replace(/\{\{/g, LBC_ZWSP_OPEN); }
+function lbcRestoreMacros(s) { return String(s == null ? '' : s).replace(/\{\u200B\{/g, '{{'); }
 
 async function lbcGen(opts) {
     var gen = lbcRawGen();
@@ -105,8 +113,22 @@ async function lbcGen(opts) {
     var len = parseInt(opts.responseLength !== undefined ? opts.responseLength : (lbcSettings && lbcSettings.responseLength), 10);
     window._lbcOwnGeneration = true;
     try {
-        return await gen({ systemPrompt: opts.system || '', prompt: opts.prompt || '', responseLength: (len > 0 ? len : null) });
+        var out = await gen({ systemPrompt: lbcProtectMacros(opts.system), prompt: lbcProtectMacros(opts.prompt), responseLength: (len > 0 ? len : null) });
+        return lbcRestoreMacros(out);
     } finally { setTimeout(function () { window._lbcOwnGeneration = false; }, 500); }
+}
+
+/* Room for entry text in one request: the connection's context size minus the
+   reply, the system message and a margin for the task text. */
+function lbcPromptBudget(want, system) {
+    var ctx = null;
+    try { ctx = SillyTavern.getContext(); } catch (e) {}
+    var maxCtx = 0;
+    if (ctx) maxCtx = (ctx.mainApi === 'openai' && ctx.chatCompletionSettings) ? Number(ctx.chatCompletionSettings.openai_max_context) : Number(ctx.maxContext);
+    if (!maxCtx) return want;
+    var resp = parseInt(lbcSettings && lbcSettings.responseLength, 10) || 1024;
+    var room = maxCtx - Math.min(resp, Math.floor(maxCtx / 2)) - lbcEstTokens(system || '') - 1000;
+    return Math.max(1000, Math.min(want, room));
 }
 
 /* ══════════════════════════════════════
@@ -261,6 +283,11 @@ var UI = {
     fillNothing: 'Every unlocked field is already filled. Tick "Also replace filled fields" to refresh them.',
     fillNoChanges: 'Nothing new to fill in.',
     fillDone: 'field(s) filled.',
+    fillTrimmed: 'entries were left out to fit your context size.',
+    noNewEntry: 'The reply only repeated the entries it was given.',
+    improveUnchanged: 'This entry already fits the standard; nothing changed.',
+    layoutLabel: 'Layout',
+    layoutAuto: 'Default',
     convert: 'Convert to standard',
     convertHint: 'Rewrite entries that are not yet <npc>/<lore> blocks into the standard format. You review every entry before it changes.',
     convertProgress: 'Converting',
@@ -546,7 +573,7 @@ var PROMPTS = {
         'TASK: Convert each source entry below into the standard format: one block per source, carrying that source\'s number as ref="N". ' +
         'Keep each entry\'s subject and every fact, name and relationship; add no new facts. Use the given category as type ' +
         '(a Character becomes an <npc> block). Stay within the category\'s token target where that loses nothing. ' +
-        'Keep the existing keys unless they break the keyword rules.\n\n' +
+        'Titles, keys and settings stay as they are; only the content is rewritten.\n\n' +
         'SOURCES:\n{{SOURCES}}',
 
     expandSpecificCategory:
@@ -840,7 +867,7 @@ function blocksToEntries(blocks, base) {
         if (b.tag === 'lore' && b.type !== cat) {
             content = content.replace('type="' + attrText(b.type) + '"', 'type="' + attrText(cat) + '"');
         }
-        var e = normalizeEntry({ comment: b.name || 'Untitled Entry', key: b.keys, keysecondary: b.secondary, content: content, category: cat });
+        var e = normalizeEntry({ comment: b.name || 'Untitled Entry', key: b.keys || [], keysecondary: b.secondary || [], content: content, category: cat });
         e.always = b.always;
         var st = lbcDeriveSettings(e, { alwaysOnTokens: alwaysTok, indexInTier: tierCount[cat] || 0 });
         delete e.always;
@@ -852,8 +879,20 @@ function blocksToEntries(blocks, base) {
 }
 
 function lbcLayoutOf(e) {
+    if (e.layout === 'full' || e.layout === 'condensed') return e.layout;   // chosen in the entry editor
     var c = e._origContent || e.content || '';
     return (e.category === 'Character' && /^##\s+Overview\b/m.test(c)) ? 'full' : (lbcSettings.characterLayout || 'condensed');
+}
+
+/* Re-wrap content so its tag, name and type match the entry (spec §4: the name
+   attribute equals the entry title; Characters are <npc>). */
+function lbcRetag(content, title, category) {
+    var tag = category === 'Character' ? 'npc' : 'lore';
+    return buildBlock(tag, title || 'Untitled', tag === 'lore' ? (category || 'Supplementary') : null, innerOf(content));
+}
+
+function lbcContextOf(e) {
+    return wrapForContext({ comment: e._origComment || e.comment, content: e._origContent || e.content || '' });
 }
 
 /* The shared head of the single-entry prompts (Improve, LLM Edit). */
@@ -871,11 +910,12 @@ function lbcEntryPrompt(tpl, e, parentsBlock) {
 
 /* Text fields from one block, for Improve / LLM Edit / Convert. Settings are untouched. */
 function lbcBlockFields(b, e) {
+    var title = b.name || e._origComment || e.comment;
     return {
-        comment: b.name || e._origComment || e.comment,
-        content: b.content,
-        key: b.keys.length ? b.keys : (e.key || []),
-        keysecondary: b.secondary
+        comment: title,
+        content: lbcRetag(b.content, title, e.category),
+        key: (b.keys && b.keys.length) ? b.keys : (e.key || []),
+        keysecondary: b.secondary === null ? (e.keysecondary || []) : b.secondary
     };
 }
 
@@ -1284,7 +1324,7 @@ async function doGenerateSingleEntry(category, hint) {
 
     var raw = await lbcGen({ system: lbcLoreSystem(), prompt: prompt });
     var parsed = lbcParseReply(raw);
-    var entry = blocksToEntries(parsed.blocks.slice(0, 1), lbcData.entries)[0];
+    var entry = blocksToEntries([pickBlock(parsed.blocks, {})], lbcData.entries)[0];
     await translateEntryIfNeeded(entry);
     lbcData.entries.push(entry);
     return entry;
@@ -1351,7 +1391,9 @@ async function doGenerateFromParents(idx) {
     var raw = await lbcGen({ system: lbcLoreSystem(), prompt: prompt });
     var parsed = lbcParseReply(raw);
     var others = lbcData.entries.filter(function (x, n) { return n !== idx; });
-    var gen = blocksToEntries(parsed.blocks.slice(0, 1), others)[0];
+    var picked = pickBlock(parsed.blocks, { name: e.comment, exclude: parents.map(function (i) { return lbcContextOf(lbcData.entries[i]); }) });
+    if (!picked) throw new Error(T('noNewEntry'));
+    var gen = blocksToEntries([picked], others)[0];
     /* The user's structural decisions survive; the LLM fills the substance.
        Category/title only fall back to the generated ones when left empty. */
     e.comment = e.comment || gen.comment;
@@ -1381,10 +1423,12 @@ async function doLLMEditEntry(idx, instruction) {
     var parentsBlock = parents.length ? '\nPARENT ENTRIES (canon: stay consistent, never contradict):\n' + buildParentsBlock(parents) + '\n' : '';
     var prompt = lbcEntryPrompt(PROMPTS.editEntry, e, parentsBlock).replace('{{INSTRUCTION}}', '"' + instruction + '"');
 
-    var raw = await lbcGen({ system: lbcLoreSystem(), prompt: prompt });
+    var raw = await lbcGen({ system: lbcLoreSystem(lbcLayoutOf(e)), prompt: prompt });
     var parsed = parseBlocks(raw);
     if (!parsed.blocks.length) throw new Error(parsed.incomplete ? 'The reply was cut off. Raise "Response length" in the settings.' : 'Failed to parse LLM response.');
-    var f = lbcBlockFields(parsed.blocks[0], e);
+    var picked = pickBlock(parsed.blocks, { name: e._origComment || e.comment, exclude: parents.map(function (i) { return lbcContextOf(lbcData.entries[i]); }) });
+    if (!picked) return {};
+    var f = lbcBlockFields(picked, e);
 
     /* Only what actually changed is proposed. */
     var cur = { comment: e._origComment || e.comment || '', content: e._origContent || e.content || '', key: e.key || [], keysecondary: e.keysecondary || [] };
@@ -1500,10 +1544,12 @@ async function doRegenerateEntry(idx) {
         .replace('{{KEYS}}', (entry.key || []).join(', '))
         .replace('{{CURRENT_ENTRY}}', wrapForContext(cur));
 
-    var raw = await lbcGen({ system: lbcLoreSystem(), prompt: prompt });
+    var raw = await lbcGen({ system: lbcLoreSystem(lbcLayoutOf(entry)), prompt: prompt });
     var parsed = lbcParseReply(raw);
     var others = lbcData.entries.filter(function (x, n) { return n !== idx; });
-    var fresh = blocksToEntries(parsed.blocks.slice(0, 1), others)[0];
+    var picked = pickBlock(parsed.blocks, { name: entry._origComment || entry.comment, exclude: [lbcContextOf(entry)] });
+    if (!picked) throw new Error(T('noNewEntry'));
+    var fresh = blocksToEntries([picked], others)[0];
     fresh.order = entry.order;   // keep its place in the ladder
     lbcData.entries[idx] = fresh;
     await translateEntryIfNeeded(lbcData.entries[idx]);
@@ -1519,9 +1565,13 @@ async function doImproveEntry(idx) {
     var parents = (lbcData.editingEntryIdx === idx) ? edParentIdxs() : [];
     var parentsBlock = parents.length ? '\nPARENT ENTRIES (canon: stay consistent, never contradict):\n' + buildParentsBlock(parents) + '\n' : '';
 
-    var raw = await lbcGen({ system: lbcLoreSystem(), prompt: lbcEntryPrompt(PROMPTS.improveEntry, entry, parentsBlock) });
-    var b = lbcParseReply(raw).blocks[0];
-    lbcApplyFields(entry, lbcBlockFields(b, entry));
+    var raw = await lbcGen({ system: lbcLoreSystem(lbcLayoutOf(entry)), prompt: lbcEntryPrompt(PROMPTS.improveEntry, entry, parentsBlock) });
+    var parsed = lbcParseReply(raw);
+    var title = entry._origComment || entry.comment;
+    var b = pickBlock(parsed.blocks, { name: title, exclude: [lbcContextOf(entry)].concat(parents.map(function (i) { return lbcContextOf(lbcData.entries[i]); })) });
+    if (!b) return null;   // the reply only repeated the entry
+    /* Improve rewrites the text only: title, keys and settings stay as they are. */
+    lbcApplyFields(entry, { content: lbcRetag(b.content, title, entry.category) });
     await translateEntryIfNeeded(entry);
     return entry;
 }
@@ -1549,8 +1599,10 @@ async function doExpandEntries(count) {
     var parsed = lbcParseReply(raw);
     if (lbcData.mode === 'advanced' && lbcData.activeTab === 'entries' && lbcData.categoryFilter !== 'all') {
         parsed.blocks.forEach(function (b) {
-            if (lbcData.categoryFilter === 'Character') { b.tag = 'npc'; b.type = 'Character'; }
-            else if (b.tag === 'lore') { b.content = b.content.replace('type="' + attrText(b.type) + '"', 'type="' + attrText(lbcData.categoryFilter) + '"'); b.type = lbcData.categoryFilter; }
+            var cat = lbcData.categoryFilter;
+            b.tag = cat === 'Character' ? 'npc' : 'lore';
+            b.type = cat;
+            b.content = lbcRetag(b.content, b.name, cat);
         });
     }
     var newEntries = blocksToEntries(parsed.blocks, lbcData.entries);
@@ -2030,8 +2082,8 @@ async function lbcMGExecute() {
                 // LLM supplies the text; mechanical fields inherit from the sources.
                 mergedNew.push(normalizeEntry({
                     comment: m.name || pa.comment,
-                    key: m.keys.length ? m.keys : pa.key,
-                    keysecondary: m.secondary.length ? m.secondary : pa.keysecondary,
+                    key: (m.keys && m.keys.length) ? m.keys : pa.key,
+                    keysecondary: m.secondary === null ? pa.keysecondary : m.secondary,
                     content: m.content,
                     category: m.tag === 'npc' ? 'Character' : (m.type || pa.category),
                     constant: pa.constant || pb.constant,
@@ -2174,6 +2226,8 @@ var LBC_FIELD_SOURCES = {
     coreRules: ['Core Rule', 'Core Concept']
 };
 
+var lbcLastDigestSkipped = 0;
+
 var LBC_DIGEST_PRIORITY = ['Core Rule', 'Core Concept', 'Faction', 'Organization', 'Location', 'Magic / Technology', 'Event / History'];
 
 /* Full entries as context blocks, most world-defining first, up to a token budget. */
@@ -2186,16 +2240,17 @@ function lbcEntriesDigest(budgetTokens, cats) {
     list.forEach(function (x) {
         var block = wrapForContext({ comment: x.e._origComment || x.e.comment, content: x.e._origContent || x.e.content || '' });
         var t = lbcEstTokens(block);
-        if (used + t > budgetTokens && out.length) { skipped++; return; }
+        if (used + t > budgetTokens) { skipped++; return; }
         out.push(block); used += t;
     });
-    if (skipped) out.push('[' + skipped + ' more entries omitted to save space]');
+    lbcLastDigestSkipped = skipped;
+    if (skipped) out.push('[' + skipped + ' more entries omitted to fit the context size]');
     return out.join('\n');
 }
 
 function lbcFieldEntriesBlock(fieldKey) {
     if (!lbcData.entries.length) return '';
-    var d = lbcEntriesDigest(2000, LBC_FIELD_SOURCES[fieldKey] || null);
+    var d = lbcEntriesDigest(lbcPromptBudget(2000, FIELD_GUIDE), LBC_FIELD_SOURCES[fieldKey] || null);
     return d ? 'RELEVANT ENTRIES (canon):\n' + d + '\n\n' : '';
 }
 
@@ -2228,7 +2283,7 @@ async function doFillFields(opts) {
             ? 'Describe the world of this lorebook by filling the fields below. Summarize what the entries actually say; never contradict them.'
             : 'Fill the fields below for a new world built from this idea and the known details.')
         .replace('{{SOURCE_BLOCK}}', hasEntries
-            ? 'ENTRIES:\n' + lbcEntriesDigest(12000, null) + '\n\n'
+            ? 'ENTRIES:\n' + lbcEntriesDigest(lbcPromptBudget(12000, DATA_GUIDE), null) + '\n\n'
             : 'IDEA:\n' + (lbcData.simpleIdea || '(none: be creative)') + '\n\n')
         .replace('{{KNOWN_BLOCK}}', known.length ? 'KNOWN FIELDS (keep consistent with them):\n' + known.join('\n') + '\n\n' : '')
         .replace('{{FIELD_LIST}}', targets.map(function (f) { return '- "' + f[0] + '": ' + f[1]; }).join('\n'));
@@ -2257,7 +2312,8 @@ function lbcShowFillModal(proposals) {
     $('#lbc-fill-modal, #lbc-fill-overlay').remove();
     var h = '<div id="lbc-fill-overlay"></div><div id="lbc-fill-modal">' +
         '<div class="lbc-le-head"><span>🪄 ' + esc(T('fillFields')) + '</span><span class="lbc-le-x" id="lbc-fill-close">×</span></div>' +
-        '<div class="lbc-le-body"><div class="lbc-le-hint">' + esc(T('fillReviewHint')) + '</div>';
+        '<div class="lbc-le-body"><div class="lbc-le-hint">' + esc(T('fillReviewHint')) +
+        (lbcData.entries.length && lbcLastDigestSkipped ? ' ' + lbcLastDigestSkipped + ' ' + esc(T('fillTrimmed')) : '') + '</div>';
     proposals.forEach(function (p) {
         h += '<div class="lbc-le-diff"><label class="lbc-le-diff-head"><input type="checkbox" class="lbc-fill-cb" data-field="' + esc(p.field) + '" checked> <strong>' + esc(p.field) + '</strong></label>' +
             (p.old ? '<div class="lbc-le-old"><span>' + esc(T('llmEditBefore')) + '</span>' + esc(p.old) + '</div>' : '') +
@@ -2306,28 +2362,29 @@ async function doUIFill() {
 async function doConvertEntries(idxs, batch) {
     if (!lbcHasLLM()) throw new Error(T('noLLM'));
     batch = batch || 6;
-    var results = [], failed = 0;
+    var results = [], failed = 0, lastError = null;
     for (var c = 0; c < idxs.length; c += batch) {
-        var part = idxs.slice(c, c + batch);
+        /* Hold the entry objects, not their positions: the list may change while this runs. */
+        var part = idxs.slice(c, c + batch).map(function (i) { return lbcData.entries[i]; });
         showStatus(T('convertProgress') + ' ' + (c + 1) + '–' + Math.min(c + batch, idxs.length) + ' / ' + idxs.length + '...', 'info');
-        var sources = part.map(function (idx, n) {
-            var e = lbcData.entries[idx];
+        var sources = part.map(function (e, n) {
             return '<source ref="' + n + '" category="' + attrText(e.category || 'Supplementary') + '" keys="' + attrText((e.key || []).join(', ')) +
-                '" secondary="' + attrText((e.keysecondary || []).join(', ')) + '">\n' +
-                wrapForContext({ comment: e._origComment || e.comment, content: e._origContent || e.content || '' }) + '\n</source>';
+                '" secondary="' + attrText((e.keysecondary || []).join(', ')) + '">\n' + lbcContextOf(e) + '\n</source>';
         }).join('\n');
-        var raw = await lbcGen({ system: lbcLoreSystem(), prompt: PROMPTS.convertEntries.replace('{{SOURCES}}', sources) });
         var got = {};
-        parseBlocks(raw).blocks.forEach(function (b, bi) {
-            var r = (b.ref === null || b.ref === undefined) ? bi : b.ref;
-            if (r < 0 || r >= part.length || got[r]) return;
-            got[r] = 1;
-            var e = lbcData.entries[part[r]];
-            results.push({ idx: part[r], before: e._origContent || e.content || '', after: lbcBlockFields(b, e) });
-        });
+        try {
+            var raw = await lbcGen({ system: lbcLoreSystem(), prompt: PROMPTS.convertEntries.replace('{{SOURCES}}', function () { return sources; }) });
+            parseBlocks(raw).blocks.forEach(function (b, bi) {
+                var r = (b.ref === null || b.ref === undefined) ? bi : b.ref;
+                if (r < 0 || r >= part.length || got[r]) return;
+                got[r] = 1;
+                var e = part[r];
+                results.push({ entry: e, before: e._origContent || e.content || '', after: { content: lbcRetag(b.content, e._origComment || e.comment, e.category) } });
+            });
+        } catch (err) { lastError = err; E('Convert batch:', err); }
         part.forEach(function (x, n) { if (!got[n]) failed++; });
     }
-    results.sort(function (a, b) { return a.idx - b.idx; });
+    if (!results.length && lastError) throw lastError;
     return { results: results, failed: failed };
 }
 
@@ -2337,10 +2394,11 @@ function lbcShowConvertModal(res) {
         '<div class="lbc-le-head"><span>🧱 ' + esc(T('convert')) + '</span><span class="lbc-le-x" id="lbc-cv-close">×</span></div>' +
         '<div class="lbc-le-body"><div class="lbc-le-hint">' + esc(T('convertReviewHint')) +
         (res.failed ? ' ' + res.failed + ' ' + esc(T('convertFailed')) : '') + '</div>';
-    res.results.forEach(function (r) {
-        var e = lbcData.entries[r.idx];
+    res.results.forEach(function (r, ri) {
+        var e = r.entry;
+        var pos = lbcData.entries.indexOf(e);
         h += '<div class="lbc-le-diff">' +
-            '<label class="lbc-le-diff-head"><input type="checkbox" class="lbc-cv-cb" data-idx="' + r.idx + '" checked> <strong>#' + (r.idx + 1) + ' ' + esc(e.comment || '') + '</strong></label>' +
+            '<label class="lbc-le-diff-head"><input type="checkbox" class="lbc-cv-cb" data-idx="' + pos + '" data-r="' + ri + '" checked> <strong>#' + (pos + 1) + ' ' + esc(e.comment || '') + '</strong></label>' +
             '<div class="lbc-le-old"><span>' + esc(T('llmEditBefore')) + '</span>' + esc(r.before) + '</div>' +
             '<div class="lbc-le-new"><span>' + esc(T('llmEditAfter')) + '</span>' + esc(r.after.content) + '</div></div>';
     });
@@ -2350,11 +2408,10 @@ function lbcShowConvertModal(res) {
     $('#lbc-cv-close, #lbc-cv-overlay').on('click', function () { $('#lbc-cv-modal, #lbc-cv-overlay').remove(); });
     $('#lbc-cv-apply').on('click', async function () {
         var n = 0;
-        var byIdx = {}; res.results.forEach(function (r) { byIdx[r.idx] = r; });
-        var picked = $('.lbc-cv-cb:checked').map(function () { return parseInt($(this).data('idx'), 10); }).get();
+        var picked = $('.lbc-cv-cb:checked').map(function () { return parseInt($(this).data('r'), 10); }).get();
         for (var i = 0; i < picked.length; i++) {
-            var r = byIdx[picked[i]]; if (!r) continue;
-            var e = lbcData.entries[r.idx];
+            var r = res.results[picked[i]]; if (!r || lbcData.entries.indexOf(r.entry) === -1) continue;   // deleted meanwhile
+            var e = r.entry;
             lbcApplyFields(e, r.after);
             await translateEntryIfNeeded(e);
             n++;
@@ -2764,9 +2821,9 @@ function bindPanelEvents() {
         lbcBusy = true;
         $(this).html('<i class="fa-solid fa-circle-notch fa-spin"></i>');
         try { 
-            await doImproveEntry(idx); 
+            var imp = await doImproveEntry(idx); 
             renderBody(); 
-            showStatus(T('entryEnhanced'), 'success'); 
+            showStatus(imp ? T('entryEnhanced') : T('improveUnchanged'), imp ? 'success' : 'info'); 
         } catch (e) { 
             showStatus(e.message, 'error'); 
         }
@@ -2780,9 +2837,9 @@ function bindPanelEvents() {
         lbcBusy = true;
         var $btn = $(this).prop('disabled', true).html('<i class="fa-solid fa-circle-notch fa-spin"></i>');
         try { 
-            await doImproveEntry(idx); 
+            var imp = await doImproveEntry(idx); 
             renderBody(); 
-            showStatus(T('entryEnhanced'), 'success'); 
+            showStatus(imp ? T('entryEnhanced') : T('improveUnchanged'), imp ? 'success' : 'info'); 
         } catch (e) { 
             showStatus(e.message, 'error'); 
             $btn.prop('disabled', false).html('✨ ' + esc(T('enhanceEntry'))); 
@@ -2805,6 +2862,11 @@ function bindPanelEvents() {
     });
 
     $(document).on('click', '.lbc-convert-btn', doUIConvert);
+
+    $(document).on('change', '#lbc-ed-layout', function () {
+        var e = lbcData.entries[lbcData.editingEntryIdx]; if (!e) return;
+        if (this.value) e.layout = this.value; else delete e.layout;
+    });
 
     /* ── v1.10: LLM Edit ── */
     $(document).on('click', '#lbc-editor-llmedit', function () {
@@ -3377,6 +3439,15 @@ function renderEntryEditor($b) {
     // Let the user create a brand-new custom category right here.
     h += '<option value="__new__">' + esc(T('customCat')) + '…</option>';
     h += '</select></div>';
+
+    /* NPC Forge layout for this character (Improve / Regenerate / LLM Edit). */
+    if (e.category === 'Character') {
+        h += '<div class="lbc-field"><div class="lbc-field-label">' + esc(T('layoutLabel')) + '</div>';
+        h += '<select class="lbc-select" id="lbc-ed-layout">' +
+            '<option value=""' + (!e.layout ? ' selected' : '') + '>' + esc(T('layoutAuto')) + '</option>' +
+            '<option value="condensed"' + (e.layout === 'condensed' ? ' selected' : '') + '>Condensed</option>' +
+            '<option value="full"' + (e.layout === 'full' ? ' selected' : '') + '>Full</option></select></div>';
+    }
 
     h += '<div class="lbc-field"><div class="lbc-field-label">' + esc(T('primaryKeys')) + '</div>';
     h += '<input class="lbc-input" id="lbc-ed-keys" value="' + esc((e.key || []).join(', ')) + '"></div>';

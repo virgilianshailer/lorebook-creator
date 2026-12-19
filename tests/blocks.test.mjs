@@ -100,3 +100,50 @@ test('mapInnerText leaves tags alone', async () => {
     assert.equal(out, '<lore name="a" type="Location">\nHELLO WORLD\n</lore>');
     assert.equal(await mapInnerText('plain', async (s) => s.toUpperCase()), 'PLAIN');
 });
+
+// ---- final-review fixes ----
+import { pickBlock } from '../lib/blocks.js';
+
+test('dotted capital I does not shift the close tag (I4)', () => {
+    const inner = '*İstanbul İİİİ harbor.*';
+    const r = parseBlocks('<lore name="İzmir" type="Location">\n' + inner + '\n</lore>');
+    assert.equal(r.blocks.length, 1);
+    assert.equal(r.blocks[0].content, '<lore name="İzmir" type="Location">\n' + inner + '\n</lore>');
+});
+
+test('reasoning sections are ignored (I1)', () => {
+    const r = parseBlocks('<think>draft: <lore name="Draft" type="Location">\nx\n</lore></think>\n<lore name="Real" type="Location">\ny\n</lore>');
+    assert.deepEqual(r.blocks.map((b) => b.name), ['Real']);
+    const t = parseBlocks('<thinking>a <npc name="D">\nz\n</npc></thinking><reasoning><npc name="E">\nq\n</npc></reasoning><npc name="R">\nok\n</npc>');
+    assert.deepEqual(t.blocks.map((b) => b.name), ['R']);
+});
+
+test('missing keys / secondary are null, empty ones are [] (I2)', () => {
+    const a = parseBlocks('<lore name="A" type="Location">\nz\n</lore>').blocks[0];
+    assert.equal(a.keys, null);
+    assert.equal(a.secondary, null);
+    const b = parseBlocks('<lore name="A" type="Location" keys="" secondary="">\nz\n</lore>').blocks[0];
+    assert.deepEqual(b.keys, []);
+    assert.deepEqual(b.secondary, []);
+});
+
+test('pickBlock prefers the target name, skips echoed context, else the last block (I1)', () => {
+    const blocks = parseBlocks('<lore name="Parent" type="Faction">\nP\n</lore>\n<lore name="Child" type="Faction">\nC\n</lore>').blocks;
+    const parentContent = '<lore name="Parent" type="Faction">\nP\n</lore>';
+    assert.equal(pickBlock(blocks, { name: 'child' }).name, 'Child');
+    assert.equal(pickBlock(blocks, { exclude: [parentContent] }).name, 'Child');
+    assert.equal(pickBlock(blocks, {}).name, 'Child');
+    assert.equal(pickBlock(blocks.slice(0, 1), { exclude: [parentContent] }), null);
+    assert.equal(pickBlock([], {}), null);
+});
+
+test('isStandardContent with dotted capital I (I4)', () => {
+    assert.equal(isStandardContent('<lore name="İzmir" type="Location">\nİİİ\n</lore>'), true);
+    assert.equal(isStandardContent('<npc name="İ">\nx\n</npc>\n<npc name="B">\ny\n</npc>'), false);
+});
+
+import { innerOf } from '../lib/blocks.js';
+test('innerOf returns the text inside a standard block, else the whole text', () => {
+    assert.equal(innerOf('<lore name="A" type="Location">\n*x*\n- y\n</lore>'), '*x*\n- y');
+    assert.equal(innerOf('plain'), 'plain');
+});

@@ -233,7 +233,7 @@ The **style guide** is sent as the system message with every lore-writing reques
 | Character layout | Condensed | NPC Forge layout for generated characters (Condensed ≈150–300 tokens, Full ≈400–700). |
 | Style guide | built in | The rules above; edit freely, **Restore default** to go back. |
 
-**What gets sent.** LoreBook Creator calls SillyTavern's raw generation, so each request holds only its own system message and task. On Text Completion APIs your instruct template still formats those two parts; nothing from your chat is added.
+**What gets sent.** LoreBook Creator calls SillyTavern's raw generation, so each request holds only its own system message and task. Macros such as `{{user}}` and `{{char}}` are sent literally rather than replaced with your persona's or character's name, so entries keep them as written. On Text Completion APIs your instruct template still formats those two parts; nothing from your chat is added. SillyTavern's own reply clean-up (AI-output regex scripts, stop strings) and extensions that hook every generation still apply, as with any generation.
 
 ---
 
