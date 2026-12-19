@@ -23,8 +23,9 @@
 import {
     ORDER_TIERS as LBC_ORDER_TIERS, TIER_STEP as LBC_TIER_STEP, GENERIC_KEYS as LBC_GENERIC_KEYS,
     OPT as LBC_OPT, estTokens as lbcEstTokens, entryTokens as lbcEntryTokens, tierFor as lbcTierFor,
-    standardIssues as lbcStandardIssues,
+    standardIssues as lbcStandardIssues, deriveSettings as lbcDeriveSettings,
 } from './lib/wiring.js';
+import { parseBlocks, wrapForContext, attrText } from './lib/blocks.js';
 import { STYLE_GUIDE_VERSION, DEFAULT_STYLE_GUIDE, DATA_GUIDE, FIELD_GUIDE, buildLoreSystem } from './lib/guides.js';
 
 /* ══════════════════════════════════════
@@ -421,56 +422,23 @@ function canonicalizeCategory(cat) {
 
 var PROMPTS = {
     simpleGenerate:
-        '[OOC: You are a LoreBook / World Info creation assistant for a roleplaying system.\n' +
-        'The user provides a brief world/setting idea. Create a COMPLETE set of lorebook entries.\n\n' +
+        'TASK: Build a complete lorebook from the user\'s idea.\n\n' +
         'USER IDEA:\n{{IDEA}}\n\n' +
         '{{TEMPLATE_BLOCK}}' +
-        'Generate a full lorebook with varied entries covering: core rules, key concepts, important characters, ' +
-        'factions, locations, items, history, magic/technology, creatures, cultures, and RP prompts.\n\n' +
-        'Each entry MUST have:\n' +
-        '- "comment": short identifier title\n' +
-        '- "key": array of trigger keywords (3-6 per entry)\n' +
-        '- "keysecondary": array (0-3)\n' +
-        '- "content": detailed lore text (use [ ] for structured data)\n' +
-        '- "category": one of: ' + ENTRY_CATEGORIES.join(', ') + '\n' +
-        '- "constant": true ONLY for most critical rule. Most are false.\n' +
-        '- "order": 50-950 (higher=more important. Core ~900+, concepts ~200-300, chars ~100-150, supplementary ~50-100)\n' +
-        '- "position": 0 for lore (before char defs), 1 for RP prompts (after char defs), 4 for constant rules (system prompt)\n\n' +
-        'Aim for 15-30 entries. Be creative and detailed.\n' +
-        'Write in the SAME LANGUAGE as the user idea.\n\n' +
-        'Respond ONLY valid JSON:\n{"worldName":"...","worldDescription":"...","entries":[...]}\nONLY valid JSON!]',
+        'Cover what the setting needs: its core rules and key concepts, important characters, factions, locations, items, history, ' +
+        'magic or technology, creatures, cultures and a few RP prompts. Aim for 15–30 entries, weighted toward what the idea makes central.\n' +
+        'Categories (use these exact names as type): ' + ENTRY_CATEGORIES.join(', ') + '.\n' +
+        'Start with a <book> block naming the world and describing it in two to four sentences.',
 
     advancedGenerate:
-        '[OOC: You are a LoreBook / World Info creation assistant. Generate entries based on these parameters.\n' +
+        'TASK: Build a lorebook for the world described below.\n\n' +
         'WORLD PARAMETERS:\n{{WORLD_PARAMS}}\n\n' +
         '{{TEMPLATE_BLOCK}}' +
         '{{EXISTING_ENTRIES_BLOCK}}' +
-        'Generate approximately {{TARGET_COUNT}} entries.\n\n' +
-        'CATEGORIES to cover:\n' +
-        '- Core Rules (1-3, order 900+, position 4, constant:true for #1)\n' +
-        '- Core Concepts (3-6, order 200-300, position 0)\n' +
-        '- Characters (3-10, order 100-180, position 1)\n' +
-        '- Factions (2-6, order 130-200, position 0)\n' +
-        '- Locations (2-5, order 100-150, position 0)\n' +
-        '- Items (1-4, order 80-130, position 0)\n' +
-        '- Events (2-5, order 100-150, position 0)\n' +
-        '- Magic/Tech (1-4, order 110-250, position 0)\n' +
-        '- Creatures (1-3, order 80-120, position 0)\n' +
-        '- Culture (1-3, order 80-120, position 0)\n' +
-        '- RP Prompts (2-5, order 50, position 1)\n' +
-        '- Supplementary (1-4, order 50-100, position 0)\n\n' +
-        'USER ROLE: {{USER_ROLE}}\n{{USER_ROLE_DESC}}\n\n' +
-        'Each entry MUST have these exact JSON keys:\n' +
-        '- "comment": string (short identifier title)\n' +
-        '- "key": array of strings (trigger keywords)\n' +
-        '- "keysecondary": array of strings\n' +
-        '- "content": string (detailed lore text, use [ ] for structured data)\n' +
-        '- "category": string (exactly matching one category from above)\n' +
-        '- "constant": boolean\n' +
-        '- "order": number\n' +
-        '- "position": number\n\n' +
-        'Same language as world params.\n\n' +
-        'ONLY valid JSON:\n{"entries":[...]}\nONLY JSON!]',
+        'Write approximately {{TARGET_COUNT}} entries. Suggested mix: Core Rule 1–3, Core Concept 3–6, Character 3–10, Faction 2–6, ' +
+        'Location 2–5, Item / Artifact 1–4, Event / History 2–5, Magic / Technology 1–4, Creature / Species 1–3, Culture / Custom 1–3, ' +
+        'RP Prompt 2–5, Supplementary 1–4. Skip categories this world has no use for.\n' +
+        'Categories (use these exact names as type): ' + ENTRY_CATEGORIES.join(', ') + '.',
 
     generateField:
         '[OOC: You are a world-building assistant. Generate a value for "{{FIELD_NAME}}".\n\n' +
@@ -512,51 +480,33 @@ var PROMPTS = {
         'Same language as context. ONLY JSON!]',
 
     generateSingleEntry:
-        '[OOC: Generate ONE detailed lorebook entry.\n' +
+        'TASK: Write ONE new entry of type "{{ENTRY_TYPE}}" that fits this world. It must be a new subject, not one of the existing entries.\n' +
+        '{{SPECIFIC_HINT}}\n\n' +
         'WORLD:\n{{WORLD_PARAMS}}\n\n' +
-        'ENTRY TYPE: {{ENTRY_TYPE}}\n{{SPECIFIC_HINT}}\n\n{{EXISTING_ENTRIES_BLOCK}}' +
-        'JSON:\n{"comment":"Title — Category","key":["kw1","kw2"],"keysecondary":[],' +
-        '"content":"...","category":"{{ENTRY_TYPE}}","constant":false,"order":{{ORDER_HINT}},"position":{{POSITION_HINT}}}\n' +
-        'Same language as world. ONLY JSON!]',
+        '{{EXISTING_ENTRIES_BLOCK}}',
 
     generateFromParents:
-        '[OOC: Generate ONE lorebook entry GROUNDED IN the parent entries below. ' +
-        'The parents are the source material: the new entry must be consistent with them, reference or connect to them where natural, and expand the SAME corner of the world — not an unrelated topic.\n\n' +
+        'TASK: Write ONE entry grounded in the parent entries below. The parents are canon and source material: ' +
+        'the new entry must agree with them, connect to them where natural, and expand the same corner of the world.\n\n' +
         'WORLD:\n{{WORLD_PARAMS}}\n\n' +
-        'PARENT ENTRIES (canon — never contradict):\n{{PARENTS_BLOCK}}\n\n' +
-        'DRAFT OF THE NEW ENTRY (what the user already decided — keep it; empty fields are yours to invent):\n{{DRAFT_BLOCK}}\n\n' +
+        'PARENT ENTRIES:\n{{PARENTS_BLOCK}}\n\n' +
+        'DRAFT OF THE NEW ENTRY (the user\'s decisions: keep them; fill whatever is empty):\n{{DRAFT_BLOCK}}\n\n' +
         '{{EXISTING_ENTRIES_BLOCK}}' +
         'RULES:\n' +
-        '- The entry must make sense alongside its parents: shared names, causal links, the same factions/places/eras where appropriate.\n' +
-        '- It must still be SELF-CONTAINED (it can be injected without the parents present).\n' +
-        '- Do not retell a parent — add something new that grows out of it.\n' +
-        '- "key": 3-6 trigger words likely to appear in chat.\n\n' +
-        'JSON:\n{"comment":"Title — Category","key":["kw1","kw2"],"keysecondary":[],' +
-        '"content":"...","category":"...","constant":false,"order":100,"position":0}\n' +
-        'Same language as the parents. ONLY JSON!]',
+        '- Self-contained: it must make sense when injected without the parents present.\n' +
+        '- Add something new that grows out of the parents; don\'t retell them.',
 
     regenerateEntry:
-        '[OOC: Rewrite this entry with MORE detail.\n\nWORLD:\n{{WORLD_PARAMS}}\n\n' +
-        'CURRENT:\n{{CURRENT_ENTRY}}\n\nKeep topic, improve quality. Same format.\n' +
-        'ONLY JSON:\n{"comment":"...","key":[...],"keysecondary":[...],"content":"...",' +
-        '"category":"...","constant":false,"order":N,"position":N}\nONLY JSON!]',
+        'TASK: Rewrite this entry from scratch on the same subject, in the standard format and within its category\'s token target. ' +
+        'Keep every established fact, name and relationship; make it clearer and more useful in play.\n\n' +
+        'WORLD:\n{{WORLD_PARAMS}}\n\n' +
+        'CURRENT ENTRY (category: {{CATEGORY}}; keys: {{KEYS}}):\n{{CURRENT_ENTRY}}',
 
     expandEntries:
-        '[OOC: Generate {{COUNT}} NEW lorebook entries to fill gaps.\n' +
+        'TASK: Write {{COUNT}} NEW entries that fill the biggest gaps in this lorebook.\n\n' +
         'WORLD:\n{{WORLD_PARAMS}}\n\n' +
-        'EXISTING:\n{{EXISTING_SUMMARY}}\n\nAvoid duplicates.\n\n' +
-        'Each entry MUST have these exact JSON keys:\n' +
-        '- "comment": string (short identifier title / the actual name of the entity)\n' +
-        '- "key": array of 3-6 trigger keywords (REQUIRED, never empty)\n' +
-        '- "keysecondary": array of 0-3 secondary keywords\n' +
-        '- "content": detailed lore text (use [ ] for structured data)\n' +
-        '- "category": one of: ' + ENTRY_CATEGORIES.join(', ') + '\n' +
-        '- "constant": boolean (false for almost all)\n' +
-        '- "order": number (50-950)\n' +
-        '- "position": number (0 for lore, 1 for RP prompts, 4 for constant rules)\n\n' +
-        'Write in the SAME LANGUAGE as the world parameters.\n' +
-        'Respond ONLY valid JSON:\n' +
-        '{"entries":[{"comment":"Name","key":["kw1","kw2","kw3"],"keysecondary":[],"content":"...","category":"...","constant":false,"order":100,"position":0}]}\nONLY JSON!]',
+        'EXISTING ENTRIES (don\'t duplicate them):\n{{EXISTING_SUMMARY}}\n\n' +
+        'Categories (use these exact names as type): ' + ENTRY_CATEGORIES.join(', ') + '.',
 
     reconstructWorld:
         '[OOC: You are a world-building analyst. Below is a set of existing LoreBook entries. ' +
@@ -619,66 +569,31 @@ var PROMPTS = {
         'Write in the same language as the context. ONLY JSON!]',
 
     expandSpecificCategory:
-        '[OOC: Generate {{COUNT}} NEW lorebook entries specifically for the category: "{{TARGET_CATEGORY}}".\n' +
-        'WORLD CONTEXT:\n{{WORLD_PARAMS}}\n\n' +
-        'EXISTING ENTRIES (Do not duplicate these):\n{{EXISTING_SUMMARY}}\n\n' +
-        'TASK: Create {{COUNT}} completely NEW entries for the "{{TARGET_CATEGORY}}" category.\n\n' +
-        'REQUIREMENTS for each entry:\n' +
-        '- "comment": The ACTUAL NAME of the new entity/concept (e.g., "The Crimson Hand" or "Neo-Tokyo"). Do NOT use the word "Title".\n' +
-        '- "key": An array of 3 to 6 specific trigger keywords related to the entry.\n' +
-        '- "content": Detailed and creative lore text.\n' +
-        '- "category": EXACTLY "{{TARGET_CATEGORY}}".\n\n' +
-        'Respond ONLY with valid JSON in this format:\n' +
-        '{"entries":[{"comment":"Actual Name of Entity","key":["keyword1","keyword2","keyword3"],"keysecondary":[],"content":"...","category":"{{TARGET_CATEGORY}}","constant":false,"order":100,"position":0}]}\n' +
-        'ONLY JSON!]',
+        'TASK: Write {{COUNT}} NEW entries of type "{{TARGET_CATEGORY}}". Each must be a distinct, named subject.\n\n' +
+        'WORLD:\n{{WORLD_PARAMS}}\n\n' +
+        'EXISTING ENTRIES (don\'t duplicate them):\n{{EXISTING_SUMMARY}}',
 
     lorebookFromLore:
-        '[OOC: You are an expert LoreBook / World Info author. You are given SOURCE ENTRIES taken from the lorebook "{{SOURCE_WORLD}}". They are canon.\n' +
-        'SOURCE ENTRIES (canon — never contradict):\n{{SOURCE_ENTRIES}}\n\n' +
         'TASK: {{MODE_TASK}}\n' +
-        '{{FOCUS_BLOCK}}' +
-        'Generate approximately {{TARGET_COUNT}} entries. The result must be a SELF-CONTAINED lorebook: fully usable on its own, without the source book present. Restate whatever source facts the new entries depend on instead of referring to them.\n\n' +
-        'Each output entry MUST have these exact JSON keys:\n' +
-        '- "comment": string (the entity/concept name, optionally "Name — Category")\n' +
-        '- "key": array of 3-6 trigger keywords (REQUIRED, never empty)\n' +
-        '- "keysecondary": array of 0-3 secondary keywords\n' +
-        '- "content": string (detailed lore text, use [ ] for structured data)\n' +
-        '- "category": one of: ' + ENTRY_CATEGORIES.join(', ') + '\n' +
-        '- "constant": boolean (false for almost all)\n' +
-        '- "order": number (50-950, higher = more important)\n' +
-        '- "position": number (0 for lore, 1 for RP prompts, 4 for constant rules)\n\n' +
-        'Also propose an overall "worldName" and short "worldDescription" for the new lorebook.\n' +
-        'Write in the SAME LANGUAGE as the source entries.\n' +
-        'Respond ONLY with valid JSON:\n' +
-        '{"worldName":"...","worldDescription":"...","entries":[{"comment":"Name","key":["kw1","kw2","kw3"],"keysecondary":[],"content":"...","category":"...","constant":false,"order":100,"position":0}]}\n' +
-        'ONLY JSON!]',
+        '{{FOCUS_BLOCK}}\n' +
+        'SOURCE ENTRIES from the lorebook "{{SOURCE_WORLD}}" (canon: never contradict):\n{{SOURCE_ENTRIES}}\n\n' +
+        'Write approximately {{TARGET_COUNT}} entries. The result must be a SELF-CONTAINED lorebook, fully usable without the source book: ' +
+        'restate whatever source facts the new entries depend on instead of referring to the source.\n' +
+        'Categories (use these exact names as type): ' + ENTRY_CATEGORIES.join(', ') + '.\n' +
+        'Start with a <book> block naming the new lorebook and describing it in two to four sentences.',
 
     mergeLorebooks:
-        '[OOC: You are an expert LoreBook / World Info editor. You are given {{BOOK_COUNT}} separate lorebooks that cover related topics. ' +
-        'Your job is to INTELLIGENTLY MERGE them into a SINGLE, coherent, harmonized lorebook.\n' +
+        'TASK: Merge the {{BOOK_COUNT}} lorebooks below into ONE coherent lorebook.\n\n' +
         'SOURCE LOREBOOKS:\n{{SOURCE_BOOKS}}\n\n' +
-        'MERGING RULES:\n' +
-        '1. DEDUPLICATE: If two entries describe the same entity/concept/place/faction, combine them into ONE richer entry. Keep all unique facts from both, drop pure repetition.\n' +
-        '2. RESOLVE CONFLICTS: If sources contradict each other, reconcile them into the most coherent single version (prefer the more detailed/specific one, or harmonize both).\n' +
-        '3. HARMONIZE: Unify naming, tone, terminology and style so the result reads as one consistent world, not stitched fragments.\n' +
-        '4. PRESERVE: Do NOT lose unique entries that appear in only one book — carry them over.\n' +
-        '5. ENRICH: Where merging two entries, improve and slightly expand the combined content so the union is more useful than either original.\n' +
-        '6. MERGE KEYWORDS: For combined entries, merge the trigger keywords (union, de-duplicated).\n' +
-        '7. Keep a sensible total — combine aggressively where it makes sense, but never collapse distinct entities together.\n\n' +
-        'Each output entry MUST have these exact JSON keys:\n' +
-        '- "comment": string (the entity/concept name, optionally "Name — Category")\n' +
-        '- "key": array of 3-6 trigger keywords (REQUIRED, never empty)\n' +
-        '- "keysecondary": array of 0-3 secondary keywords\n' +
-        '- "content": string (detailed merged lore text, use [ ] for structured data)\n' +
-        '- "category": one of: ' + ENTRY_CATEGORIES.join(', ') + '\n' +
-        '- "constant": boolean (false for almost all)\n' +
-        '- "order": number (50-950, higher = more important)\n' +
-        '- "position": number (0 for lore, 1 for RP prompts, 4 for constant rules)\n\n' +
-        'Also propose an overall "worldName" and short "worldDescription" for the merged result.\n' +
-        'Write in the SAME LANGUAGE as the source lorebooks.\n' +
-        'Respond ONLY with valid JSON:\n' +
-        '{"worldName":"...","worldDescription":"...","entries":[{"comment":"Name","key":["kw1","kw2","kw3"],"keysecondary":[],"content":"...","category":"...","constant":false,"order":100,"position":0}]}\n' +
-        'ONLY JSON!]',
+        'RULES:\n' +
+        '1. DEDUPLICATE: when two entries describe the same subject, combine them into ONE entry with every unique fact from both.\n' +
+        '2. RESOLVE CONFLICTS: when sources contradict, reconcile them into the most coherent single version (prefer the more specific one).\n' +
+        '3. HARMONIZE naming, tone and terminology so the result reads as one world.\n' +
+        '4. PRESERVE entries that appear in only one book.\n' +
+        '5. MERGE KEYS: union of both, de-duplicated.\n' +
+        '6. Never collapse distinct subjects together.\n' +
+        'Categories (use these exact names as type): ' + ENTRY_CATEGORIES.join(', ') + '.\n' +
+        'Start with a <book> block naming the merged lorebook and describing it in two to four sentences.',
 
     mergeAnalyze:
         '[OOC: You are a LoreBook / World Info analyst. Two lorebooks, A and B, are about to be merged. ' +
@@ -701,19 +616,17 @@ var PROMPTS = {
         'ONLY JSON!]',
 
     mergePair:
-        '[OOC: You are an expert LoreBook / World Info editor. Below are {{PAIR_COUNT}} PAIRS of entries. ' +
-        'In each pair, VERSION A and VERSION B describe the same entity/concept but come from two different lorebooks being merged.\n' +
+        'TASK: Below are {{PAIR_COUNT}} numbered pairs. In each pair, version A and version B describe the same subject in two lorebooks being merged. ' +
+        'Write ONE merged entry per pair and put that pair\'s number on it as pair="N".\n\n' +
         '{{PAIRS_BLOCK}}\n\n' +
-        'For EACH pair produce ONE merged entry:\n' +
-        '- Keep ALL unique facts from both versions; drop pure repetition.\n' +
-        '- If the versions contradict each other, reconcile them into the most coherent single version (prefer the more detailed/specific fact).\n' +
-        '- Merge the trigger keywords: union, de-duplicated, max 8 primary keys.\n' +
-        '- The merged "content" must read as ONE coherent text, not two glued halves.\n' +
+        'For each pair:\n' +
+        '- Keep every unique fact from both versions; drop repetition.\n' +
+        '- If the versions contradict, reconcile them into the most coherent single version (prefer the more specific fact).\n' +
+        '- Merge the keys: union of both, de-duplicated, at most 5 primary.\n' +
+        '- Write it as one coherent entry, not two glued halves.\n' +
         '- Never drop a named character, place or rule that appears in either version.\n' +
         '{{LANG_LINE}}' +
-        'Respond ONLY with valid JSON, one object per pair, using the pair numbers above:\n' +
-        '{"merged":[{"pair":0,"comment":"...","key":["kw1","kw2"],"keysecondary":[],"content":"...","category":"..."}]}\n' +
-        'Include EVERY pair. ONLY JSON!]'
+        'Write a block for EVERY pair.'
 };
 
 /* ══════════════════════════════════════
@@ -913,6 +826,59 @@ function untranslateAllEntries() {
 /* ══════════════════════════════════════
    HELPERS
    ══════════════════════════════════════ */
+
+/* ── Tagged replies (lib/blocks.js) ──────────────────────────────────── */
+var lbcLastParseNote = '';
+
+function lbcParseReply(raw) {
+    var p = parseBlocks(raw);
+    lbcLastParseNote = p.incomplete ? (' (' + p.incomplete + ' incomplete skipped)') : '';
+    if (!p.blocks.length) {
+        throw new Error(p.incomplete
+            ? 'The reply was cut off before any entry was complete. Raise "Response length" in the LoreBook Creator settings.'
+            : 'No entries found in the reply.');
+    }
+    return p;
+}
+
+function lbcTakeParseNote() { var n = lbcLastParseNote; lbcLastParseNote = ''; return n; }
+
+/* Blocks → entries. The model supplied name, category, keys and content; the
+   extension sets order / position / constant / recursion flags (lib/wiring.js),
+   continuing the order ladder of `base` (the entries they join). */
+function blocksToEntries(blocks, base) {
+    base = base || [];
+    var alwaysTok = 0, tierCount = {};
+    base.forEach(function (e) {
+        if (e.constant) alwaysTok += lbcEntryTokens(e);
+        var c = e.category || 'Supplementary'; tierCount[c] = (tierCount[c] || 0) + 1;
+    });
+    return blocks.map(function (b) {
+        var cat = b.tag === 'npc' ? 'Character' : canonicalizeCategory(b.type || 'Supplementary');
+        var content = b.content;
+        if (b.tag === 'lore' && b.type !== cat) {
+            content = content.replace('type="' + attrText(b.type) + '"', 'type="' + attrText(cat) + '"');
+        }
+        var e = normalizeEntry({ comment: b.name || 'Untitled Entry', key: b.keys, keysecondary: b.secondary, content: content, category: cat });
+        e.always = b.always;
+        var st = lbcDeriveSettings(e, { alwaysOnTokens: alwaysTok, indexInTier: tierCount[cat] || 0 });
+        delete e.always;
+        Object.assign(e, st);
+        tierCount[cat] = (tierCount[cat] || 0) + 1;
+        if (e.constant) alwaysTok += lbcEntryTokens(e);
+        return e;
+    });
+}
+
+async function lbcApplyBook(book) {
+    if (!book) return;
+    if (book.name) { lbcData.worldName = book.name; lbcData._origWorldName = book.name; }
+    if (book.description) { lbcData.worldDescription = book.description; lbcData._origWorldDesc = book.description; }
+    if (lbcData._translated && translateFn) {
+        if (book.name) lbcData.worldName = await tr(book.name);
+        if (book.description) lbcData.worldDescription = await tr(book.description);
+    }
+}
 
 function parseJSON(t) {
     try { return JSON.parse(t); } catch (e) {}
@@ -1149,23 +1115,11 @@ async function doSimpleGenerate() {
         .replace('{{TEMPLATE_BLOCK}}', getTemplateBlock());
 
     var raw = await lbcGen({ system: lbcLoreSystem(), prompt: prompt });
-    var data = parseJSON(raw);
-    if (!data) throw new Error('Failed to parse LLM response.');
-
-    if (data.worldName) lbcData.worldName = data.worldName;
-    if (data.worldDescription) lbcData.worldDescription = data.worldDescription;
-    if (data.entries && Array.isArray(data.entries)) {
-        lbcData.entries = normalizeEntries(data.entries);
-        await translateEntriesIfNeeded(lbcData.entries);
-    }
-    /* Translate world name/desc if needed */
-    if (lbcData._translated && translateFn) {
-        lbcData._origWorldName = lbcData.worldName;
-        lbcData._origWorldDesc = lbcData.worldDescription;
-        lbcData.worldName = await tr(lbcData.worldName);
-        lbcData.worldDescription = await tr(lbcData.worldDescription);
-    }
-    return data;
+    var parsed = lbcParseReply(raw);
+    lbcData.entries = blocksToEntries(parsed.blocks, []);
+    await translateEntriesIfNeeded(lbcData.entries);
+    await lbcApplyBook(parsed.book);
+    return parsed;
 }
 
 async function doAdvancedGenerate() {
@@ -1177,17 +1131,13 @@ async function doAdvancedGenerate() {
         .replace('{{WORLD_PARAMS}}', params)
         .replace('{{TEMPLATE_BLOCK}}', getTemplateBlock())
         .replace('{{EXISTING_ENTRIES_BLOCK}}', getExistingEntriesBlock())
-        .replace('{{TARGET_COUNT}}', String(getTargetEntryCount()))
-        .replace('{{USER_ROLE}}', getUserRoleText())
-        .replace('{{USER_ROLE_DESC}}', lbcData.userRoleDescription ? ('Role context: ' + lbcData.userRoleDescription) : '');
+        .replace('{{TARGET_COUNT}}', String(getTargetEntryCount()));
 
     var raw = await lbcGen({ system: lbcLoreSystem(), prompt: prompt });
-    var data = parseJSON(raw);
-    if (!data || !data.entries) throw new Error('Failed to parse LLM response.');
-
-    lbcData.entries = normalizeEntries(data.entries);
+    var parsed = lbcParseReply(raw);
+    lbcData.entries = blocksToEntries(parsed.blocks, []);
     await translateEntriesIfNeeded(lbcData.entries);
-    return data;
+    return parsed;
 }
 
 /* Reconstruct the Overview/World/Lore fields by analyzing the current entries.
@@ -1432,25 +1382,15 @@ async function doGenerateAllFields() {
 
 async function doGenerateSingleEntry(category, hint) {
     if (!lbcHasLLM()) throw new Error(T('noLLM'));
-    var orderHint = 100; var posHint = 0;
-    if (category === 'Core Rule') { orderHint = 900; posHint = 4; }
-    else if (category === 'Core Concept') { orderHint = 250; posHint = 0; }
-    else if (category === 'Character') { orderHint = 130; posHint = 1; }
-    else if (category === 'RP Prompt') { orderHint = 50; posHint = 1; }
-    else if (category === 'Faction') { orderHint = 150; posHint = 0; }
-
     var prompt = PROMPTS.generateSingleEntry
         .replace('{{WORLD_PARAMS}}', gatherWorldParams())
         .replace(/\{\{ENTRY_TYPE\}\}/g, category)
         .replace('{{SPECIFIC_HINT}}', hint ? ('Request: ' + hint) : '')
-        .replace('{{EXISTING_ENTRIES_BLOCK}}', getExistingEntriesBlock())
-        .replace('{{ORDER_HINT}}', String(orderHint))
-        .replace('{{POSITION_HINT}}', String(posHint));
+        .replace('{{EXISTING_ENTRIES_BLOCK}}', getExistingEntriesBlock());
 
     var raw = await lbcGen({ system: lbcLoreSystem(), prompt: prompt });
-    var data = parseJSON(raw);
-    if (!data || !data.content) throw new Error('Failed to parse entry.');
-    var entry = normalizeEntry(data);
+    var parsed = lbcParseReply(raw);
+    var entry = blocksToEntries(parsed.blocks.slice(0, 1), lbcData.entries)[0];
     await translateEntryIfNeeded(entry);
     lbcData.entries.push(entry);
     return entry;
@@ -1486,15 +1426,10 @@ function edParentIdxs() {
 }
 
 function buildParentsBlock(idxs) {
-    return idxs.map(function (i, n) {
+    return idxs.map(function (i) {
         var p = lbcData.entries[i];
-        var content = p._origContent || p.content || '';
-        if (content.length > 1400) content = content.slice(0, 1400) + '…';
-        return 'PARENT ' + (n + 1) + ': ' + (p._origComment || p.comment || 'Untitled')
-            + ' [' + (p.category || 'Unknown') + ']'
-            + (p.key && p.key.length ? ' (keys: ' + p.key.join(', ') + ')' : '')
-            + '\n' + content;
-    }).join('\n\n');
+        return wrapForContext({ comment: p._origComment || p.comment, content: p._origContent || p.content || '' });
+    }).join('\n');
 }
 
 async function doGenerateFromParents(idx) {
@@ -1520,10 +1455,9 @@ async function doGenerateFromParents(idx) {
         .replace('{{EXISTING_ENTRIES_BLOCK}}', getExistingEntriesBlock());
 
     var raw = await lbcGen({ system: lbcLoreSystem(), prompt: prompt });
-    var data = parseJSON(raw);
-    if (!data || !data.content) throw new Error('Failed to parse entry.');
-
-    var gen = normalizeEntry(data);
+    var parsed = lbcParseReply(raw);
+    var others = lbcData.entries.filter(function (x, n) { return n !== idx; });
+    var gen = blocksToEntries(parsed.blocks.slice(0, 1), others)[0];
     /* The user's structural decisions survive; the LLM fills the substance.
        Category/title only fall back to the generated ones when left empty. */
     e.comment = e.comment || gen.comment;
@@ -1531,6 +1465,8 @@ async function doGenerateFromParents(idx) {
     e.key = (e.key && e.key.length) ? e.key : gen.key;
     e.keysecondary = (e.keysecondary && e.keysecondary.length) ? e.keysecondary : gen.keysecondary;
     e.content = gen.content;
+    ['order', 'position', 'depth', 'constant', 'selective', 'matchWholeWords', 'preventRecursion'].forEach(function (k) { e[k] = gen[k]; });
+    e.selective = (e.keysecondary || []).length > 0;
     delete e._origContent; delete e._origComment;
     await translateEntryIfNeeded(e);
     return e;
@@ -1707,18 +1643,20 @@ async function doRegenerateEntry(idx) {
     if (!lbcHasLLM()) throw new Error(T('noLLM'));
     var entry = lbcData.entries[idx];
     if (!entry) throw new Error('Entry not found.');
-    var origEntry = Object.assign({}, entry);
-    if (origEntry._origContent) origEntry.content = origEntry._origContent;
-    if (origEntry._origComment) origEntry.comment = origEntry._origComment;
+    var cur = { comment: entry._origComment || entry.comment, content: entry._origContent || entry.content || '' };
 
     var prompt = PROMPTS.regenerateEntry
         .replace('{{WORLD_PARAMS}}', gatherWorldParams())
-        .replace('{{CURRENT_ENTRY}}', JSON.stringify(origEntry, null, 2));
+        .replace('{{CATEGORY}}', entry.category || 'Supplementary')
+        .replace('{{KEYS}}', (entry.key || []).join(', '))
+        .replace('{{CURRENT_ENTRY}}', wrapForContext(cur));
 
     var raw = await lbcGen({ system: lbcLoreSystem(), prompt: prompt });
-    var data = parseJSON(raw);
-    if (!data || !data.content) throw new Error('Failed to parse regenerated entry.');
-    lbcData.entries[idx] = normalizeEntry(data);
+    var parsed = lbcParseReply(raw);
+    var others = lbcData.entries.filter(function (x, n) { return n !== idx; });
+    var fresh = blocksToEntries(parsed.blocks.slice(0, 1), others)[0];
+    fresh.order = entry.order;   // keep its place in the ladder
+    lbcData.entries[idx] = fresh;
     await translateEntryIfNeeded(lbcData.entries[idx]);
     return lbcData.entries[idx];
 }
@@ -1787,13 +1725,14 @@ async function doExpandEntries(count) {
     }
 
     var raw = await lbcGen({ system: lbcLoreSystem(), prompt: promptStr });
-    var data = parseJSON(raw);
-    if (!data || !data.entries) throw new Error('Failed to parse expansion.');
-    var newEntries = normalizeEntries(data.entries);
-
+    var parsed = lbcParseReply(raw);
     if (lbcData.mode === 'advanced' && lbcData.activeTab === 'entries' && lbcData.categoryFilter !== 'all') {
-        newEntries.forEach(function(e) { e.category = lbcData.categoryFilter; });
+        parsed.blocks.forEach(function (b) {
+            if (lbcData.categoryFilter === 'Character') { b.tag = 'npc'; b.type = 'Character'; }
+            else if (b.tag === 'lore') { b.content = b.content.replace('type="' + attrText(b.type) + '"', 'type="' + attrText(lbcData.categoryFilter) + '"'); b.type = lbcData.categoryFilter; }
+        });
     }
+    var newEntries = blocksToEntries(parsed.blocks, lbcData.entries);
 
     await translateEntriesIfNeeded(newEntries);
     lbcData.entries = lbcData.entries.concat(newEntries);
@@ -1808,24 +1747,12 @@ async function doExpandEntries(count) {
    Each book is { name: string, entries: [normalized entries] }.
    Entry content is truncated to keep the prompt within a sane size. */
 function buildMergeSourceBlock(books) {
-    var CONTENT_CAP = 700; // chars per entry sent to the LLM
-    var blocks = [];
-    for (var b = 0; b < books.length; b++) {
-        var book = books[b];
-        var lines = ['### LOREBOOK ' + (b + 1) + ': ' + (book.name || ('Book ' + (b + 1)))];
-        for (var i = 0; i < book.entries.length; i++) {
-            var e = book.entries[i];
-            var content = (e._origContent || e.content || '');
-            if (content.length > CONTENT_CAP) content = content.substring(0, CONTENT_CAP) + '…';
-            lines.push(
-                '- [' + (e.category || '?') + '] ' + (e._origComment || e.comment || 'Untitled') +
-                ' (keys: ' + (e.key || []).join(', ') + ')\n' +
-                '  ' + content.replace(/\n+/g, ' ')
-            );
-        }
-        blocks.push(lines.join('\n'));
-    }
-    return blocks.join('\n\n');
+    return books.map(function (book, b) {
+        var body = book.entries.map(function (e) {
+            return wrapForContext({ comment: e._origComment || e.comment, content: e._origContent || e.content || '' });
+        }).join('\n');
+        return '<lorebook name="' + attrText(book.name || ('Book ' + (b + 1))) + '">\n' + body + '\n</lorebook>';
+    }).join('\n\n');
 }
 
 /* Merge several parsed lorebooks into a single harmonized one via the LLM.
@@ -1843,28 +1770,13 @@ async function doMergeLorebooks(books) {
         .replace('{{SOURCE_BOOKS}}', buildMergeSourceBlock(books));
 
     var raw = await lbcGen({ system: lbcLoreSystem(), prompt: prompt });
-    var data = parseJSON(raw);
-    if (!data || !data.entries || !Array.isArray(data.entries) || !data.entries.length)
-        throw new Error(T('mergeFailed'));
+    var parsed;
+    try { parsed = lbcParseReply(raw); } catch (e) { throw new Error(T('mergeFailed') + ' ' + e.message); }
 
-    var merged = normalizeEntries(data.entries);
+    var merged = blocksToEntries(parsed.blocks, []);
     await translateEntriesIfNeeded(merged);
     lbcData.entries = merged;
-
-    if (data.worldName) {
-        lbcData.worldName = data.worldName;
-        if (lbcData._translated && translateFn) {
-            lbcData._origWorldName = data.worldName;
-            lbcData.worldName = await tr(data.worldName);
-        }
-    }
-    if (data.worldDescription) {
-        lbcData.worldDescription = data.worldDescription;
-        if (lbcData._translated && translateFn) {
-            lbcData._origWorldDesc = data.worldDescription;
-            lbcData.worldDescription = await tr(data.worldDescription);
-        }
-    }
+    await lbcApplyBook(parsed.book);
 
     /* Surface any non-builtin categories as reusable buttons (same as Load). */
     if (!lbcData.customCategories) lbcData.customCategories = [];
@@ -2271,15 +2183,12 @@ async function lbcMGExecute() {
             lbcMGStatus(T('mgMergingPair') + ' ' + (c + 1) + '–' + Math.min(c + BATCH, toMerge.length) + ' / ' + toMerge.length + '...');
 
             var block = batch.map(function (p, n) {
-                function fmt(e) {
-                    var content = String(e._origContent || e.content || '');
-                    if (content.length > CAP) content = content.substring(0, CAP) + '…';
-                    return (e._origComment || e.comment || 'Untitled') + ' [' + (e.category || '?') + ']' +
-                        ' (keys: ' + (e.key || []).join(', ') +
-                        ((e.keysecondary || []).length ? ' | sec: ' + e.keysecondary.join(', ') : '') + ')\n' + content;
+                function fmt(side, e) {
+                    return '<version side="' + side + '" keys="' + attrText((e.key || []).join(', ')) + '" secondary="' + attrText((e.keysecondary || []).join(', ')) + '">\n' +
+                        wrapForContext({ comment: e._origComment || e.comment, content: e._origContent || e.content || '' }) + '\n</version>';
                 }
-                return 'PAIR ' + n + (p.relation === 'conflict' ? ' (sources CONTRADICT each other — reconcile carefully)' : '') +
-                    ':\nVERSION A: ' + fmt(A[p.a]) + '\nVERSION B: ' + fmt(B[p.b]);
+                return '<pair n="' + n + '"' + (p.relation === 'conflict' ? ' note="the versions CONTRADICT each other: reconcile carefully"' : '') + '>\n' +
+                    fmt('A', A[p.a]) + '\n' + fmt('B', B[p.b]) + '\n</pair>';
             }).join('\n\n');
 
             var batchEntries = [];
@@ -2290,23 +2199,20 @@ async function lbcMGExecute() {
                 .replace('{{LANG_LINE}}', lbcLangLine([batchEntries]));
 
             var raw = await lbcGen({ system: lbcLoreSystem(), prompt: prompt });
-            var data = parseJSON(raw);
+            var arr = parseBlocks(raw).blocks;
             var got = {};
-            var arr = data && Array.isArray(data.merged) ? data.merged
-                : (data && Array.isArray(data.entries) ? data.entries : []);
             arr.forEach(function (m, mi) {
-                var pi = parseInt(m.pair);
-                if (isNaN(pi)) pi = mi;                     // model dropped the index — trust order
+                var pi = (m.pair === null || m.pair === undefined) ? mi : m.pair;   // model dropped the index — trust order
                 if (pi < 0 || pi >= batch.length || got[pi] || !m.content) return;
                 got[pi] = 1;
                 var pa = A[batch[pi].a], pb = B[batch[pi].b];
                 // LLM supplies the text; mechanical fields inherit from the sources.
                 mergedNew.push(normalizeEntry({
-                    comment: m.comment || pa.comment,
-                    key: (Array.isArray(m.key) && m.key.length) ? m.key : pa.key,
-                    keysecondary: Array.isArray(m.keysecondary) ? m.keysecondary : pa.keysecondary,
+                    comment: m.name || pa.comment,
+                    key: m.keys.length ? m.keys : pa.key,
+                    keysecondary: m.secondary.length ? m.secondary : pa.keysecondary,
                     content: m.content,
-                    category: m.category || pa.category,
+                    category: m.tag === 'npc' ? 'Character' : (m.type || pa.category),
                     constant: pa.constant || pb.constant,
                     selective: pa.selective, selectiveLogic: pa.selectiveLogic,
                     order: Math.max(pa.order || 100, pb.order || 100),
@@ -3502,7 +3408,7 @@ async function doUIGenerate() {
         if (lbcData.mode === 'simple') await doSimpleGenerate();
         else await doAdvancedGenerate();
         renderBody();
-        showStatus(lbcData.entries.length + ' ' + T('genSuccess'), 'success');
+        showStatus(lbcData.entries.length + ' ' + T('genSuccess') + lbcTakeParseNote(), 'success');
         if (lbcData.mode === 'advanced') {
             lbcData.activeTab = 'entries';
             $('.lbc-tab').removeClass('active').filter('[data-tab="entries"]').addClass('active');
@@ -3519,7 +3425,7 @@ async function doUIExpand() {
     showStatus(T('expandingLore'), 'info');
     try {
         var ne = await doExpandEntries(5);
-        renderBody(); showStatus(ne.length + ' ' + T('expandSuccess'), 'success');
+        renderBody(); showStatus(ne.length + ' ' + T('expandSuccess') + lbcTakeParseNote(), 'success');
     } catch (e) { showStatus(e.message, 'error'); }
     lbcBusy = false;
     
@@ -4214,12 +4120,8 @@ var LBC_FL_MODES = {
 };
 
 function lbcFLSourceBlock(entries) {
-    var CONTENT_CAP = 700;
-    return entries.map(function (e, i) {
-        var c = String(e.content || '').replace(/\s+/g, ' ').trim();
-        if (c.length > CONTENT_CAP) c = c.substring(0, CONTENT_CAP) + '…';
-        return (i + 1) + '. ' + (e.title || 'Untitled') +
-            ' (keys: ' + (e.keys || []).join(', ') + ')\n   ' + c;
+    return entries.map(function (e) {
+        return wrapForContext({ comment: e.title || 'Untitled', content: String(e.content || '') });
     }).join('\n');
 }
 
@@ -4296,15 +4198,15 @@ async function lbcRunFromLore() {
     $('#lbc-fl-status').text('');
     try {
         var raw = await lbcGen({ system: lbcLoreSystem(), prompt: prompt });
-        var data = parseJSON(raw);
-        if (!data || !data.entries || !Array.isArray(data.entries) || !data.entries.length)
-            throw new Error(T('flFailed'));
+        var parsed;
+        try { parsed = lbcParseReply(raw); } catch (e2) { throw new Error(T('flFailed') + ' ' + e2.message); }
+        var data = { worldName: parsed.book && parsed.book.name, worldDescription: parsed.book && parsed.book.description };
 
         if (lbcData.entries && lbcData.entries.length) {
             if (!confirm(T('flReplaceConfirm'))) throw new Error('Cancelled.');
         }
 
-        var built = normalizeEntries(data.entries);
+        var built = blocksToEntries(parsed.blocks, []);
         await translateEntriesIfNeeded(built);
 
         lbcData.entries = built;
@@ -4323,7 +4225,7 @@ async function lbcRunFromLore() {
         $('#lbc-fl-modal, #lbc-fl-overlay').remove();
         lbcFLState = null;
         lbcShowEntries();
-        showStatus(T('flDone') + ' — ' + built.length + ' ' + T('entriesWord'), 'success');
+        showStatus(T('flDone') + ' — ' + built.length + ' ' + T('entriesWord') + lbcTakeParseNote(), 'success');
     } catch (err) {
         E('fromLore:', err);
         $('#lbc-fl-status').text(err.message);

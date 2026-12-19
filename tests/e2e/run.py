@@ -129,7 +129,7 @@ def harness_sanity(c):
     missing = [m for m in MARKERS if m not in txt]
     check(not missing, 'normal generation lacks markers: %s' % missing)
 
-SIMPLE_REPLY = '{"worldName":"W","worldDescription":"D","entries":[{"comment":"Ashfall Docks","key":["ashfall"],"content":"x","category":"Location"}]}'
+SIMPLE_REPLY = '<lore name="Ashfall Docks" type="Location" keys="ashfall docks">\n*x*\n</lore>'
 
 @scenario
 def isolation(c):
@@ -149,6 +149,105 @@ def isolation(c):
     check('drowned city' in txt, 'idea missing from prompt')
     check('REPLY FORMAT' in body['messages'][0]['content'], 'style guide not in system message')
     check(body.get('max_tokens') == 4096, 'max_tokens %s' % body.get('max_tokens'))
+
+
+GEN_REPLY = """Here you go:
+```xml
+<book name="Drowned Reach">A flooded city run by salvage guilds.</book>
+<lore name="Ashfall Docks" type="Location" keys="ashfall docks, the docks, ashfall" secondary="">
+*Ashfall Docks is where the guilds settle debts.*
+- **Controlled by:** Brine Compact
+</lore>
+<npc name="Mara Quill" keys="mara, quill, mara quill">
+*A rookie diver with something to prove.*
+- **Basics:** woman, 24, diver
+</npc>
+```
+Enjoy!"""
+
+def click_generate(c, idea='a drowned city of salvage guilds'):
+    c.open_lbc('simple')
+    c.page.fill('.lbc-simple-idea', idea)
+    c.page.click('#lbc-f-generate')
+    c.page.wait_for_function('() => !document.querySelector("#lbc-f-generate").disabled', timeout=30000)
+
+@scenario
+def generate(c):
+    """Tagged reply → entries with extension-set settings and a world name."""
+    reset(); queue(GEN_REPLY)
+    click_generate(c)
+    d = c.lbc(); es = d['entries']
+    check(len(es) == 2, 'entries %d' % len(es))
+    loc = next(e for e in es if e['category'] == 'Location')
+    npc = next(e for e in es if e['category'] == 'Character')
+    check(loc['order'] == 560 and loc['position'] == 0 and not loc['constant'], 'location settings %s' % {k: loc[k] for k in ('order', 'position', 'constant')})
+    check(loc['key'] == ['ashfall docks', 'the docks', 'ashfall'], 'keys %s' % loc['key'])
+    check(loc['content'].startswith('<lore name="Ashfall Docks" type="Location">'), loc['content'][:60])
+    check(npc['content'].startswith('<npc name="Mara Quill">'), npc['content'][:60])
+    check(npc['matchWholeWords'] is True, 'short key "mara" should set matchWholeWords')
+    check(d['worldName'] == 'Drowned Reach', 'worldName %s' % d['worldName'])
+    sysmsg = requests()[-1]['messages'][0]['content']
+    check('<npc name="{Full name}">' in sysmsg and '- **Basics:**' in sysmsg, 'condensed layout missing from system')
+    user = requests()[-1]['messages'][1]['content']
+    check('ONLY JSON' not in user and '"order"' not in user and 'position' not in user.lower(), 'user prompt still asks for JSON/order/position')
+
+@scenario
+def truncated(c):
+    """A block cut off mid-way is skipped and counted; the rest are kept."""
+    reset(); queue('<lore name="A Place" type="Location" keys="a place">\n*Ok.*\n</lore>\n<lore name="B Place" type="Location" keys="b place">\n*Half')
+    click_generate(c)
+    es = c.lbc()['entries']
+    check(len(es) == 1 and es[0]['comment'] == 'A Place', 'entries %s' % [e['comment'] for e in es])
+    st = c.page.inner_text('#lbc-status')
+    check('incomplete' in st, 'status: %s' % st)
+
+@scenario
+def expand(c):
+    """Expand appends entries whose order continues the category tier."""
+    reset(); queue(GEN_REPLY); click_generate(c)
+    queue('<lore name="Salt Market" type="Location" keys="salt market">\n*Stalls on rafts.*\n</lore>')
+    c.page.click('#lbc-f-expand')
+    c.page.wait_for_function('() => !document.querySelector("#lbc-f-expand").disabled', timeout=30000)
+    es = c.lbc()['entries']
+    new = next((e for e in es if e['comment'] == 'Salt Market'), None)
+    check(new is not None, 'expanded entry missing: %s' % [e['comment'] for e in es])
+    check(new['order'] == 550, 'second Location should be 550, got %s' % new['order'])
+
+@scenario
+def context_wrap(c):
+    """Build-from-lore sends legacy sources as <entry title> and standard ones as-is."""
+    reset()
+    c.js("""() => window.LorebookCreator.createFromLore({ world: 'Src', entries: [
+        { title: 'Old Guild', keys: ['guild'], content: 'Plain old text about the guild.' },
+        { title: 'New Dock', keys: ['dock'], content: '<lore name="New Dock" type="Location">\\n*Hook.*\\n</lore>' } ] })""")
+    queue('<book name="Derived">d</book>\n<lore name="X" type="Faction" keys="x faction">\n*x*\n</lore>')
+    c.page.click('#lbc-fl-gen')
+    c.page.wait_for_function('() => !document.querySelector("#lbc-fl-modal")', timeout=30000)
+    user = requests()[-1]['messages'][1]['content']
+    check('<entry title="Old Guild">' in user, 'legacy not wrapped')
+    check('<lore name="New Dock" type="Location">' in user and '<entry title="New Dock">' not in user, 'standard not passed through')
+    check(c.lbc()['worldName'] == 'Derived', 'world name from <book>')
+
+@scenario
+def merge_pairs(c):
+    """Merge Workspace: pair="N" maps the merged block to the right pair."""
+    reset()
+    c.js("""async () => { const H = SillyTavern.getContext().getRequestHeaders();
+      const mk = (n, e) => fetch('/api/worldinfo/edit', { method: 'POST', headers: H, body: JSON.stringify({ name: n, data: { entries: e } }) });
+      await mk('MergeA', { 0: { uid: 0, key: ['harbor'], comment: 'Harbor', content: 'A harbor text.', category: 'Location', order: 100, position: 0 } });
+      await mk('MergeB', { 0: { uid: 0, key: ['harbor'], comment: 'Harbor', content: 'B harbor text.', category: 'Location', order: 100, position: 0 } }); }""")
+    c.js("() => window.LorebookCreator.openMerge({ worldA: 'MergeA', worldB: 'MergeB' })")
+    c.page.wait_for_selector('#lbc-mg-run', timeout=15000)
+    c.page.wait_for_function('() => !document.querySelector("#lbc-mg-run").disabled', timeout=15000)
+    queue('<lore name="Harbor" type="Location" keys="harbor, the harbor" pair="0">\n*Merged harbor.*\n</lore>')
+    c.page.once('dialog', lambda d: d.accept())
+    c.page.click('#lbc-mg-run')
+    c.page.wait_for_function('() => !document.querySelector("#lbc-mg-modal")', timeout=30000)
+    es = c.lbc()['entries']
+    check(len(es) == 1, 'entries %s' % [e['comment'] for e in es])
+    check('Merged harbor' in es[0]['content'] and es[0]['content'].startswith('<lore name="Harbor"'), es[0]['content'][:80])
+    user = requests()[-1]['messages'][1]['content']
+    check('<entry title="Harbor">' in user, 'merge sources not wrapped')
 
 # ---------- runner ----------
 def main(names):
