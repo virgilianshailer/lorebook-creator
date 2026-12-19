@@ -20,6 +20,12 @@
  *       Library) can open the Merge Workspace with two ST worlds pre-loaded.
  */
 
+import {
+    ORDER_TIERS as LBC_ORDER_TIERS, TIER_STEP as LBC_TIER_STEP, GENERIC_KEYS as LBC_GENERIC_KEYS,
+    OPT as LBC_OPT, estTokens as lbcEstTokens, entryTokens as lbcEntryTokens, tierFor as lbcTierFor,
+    standardIssues as lbcStandardIssues,
+} from './lib/wiring.js';
+
 /* ══════════════════════════════════════
    MODULE GLOBALS
    ══════════════════════════════════════ */
@@ -3571,58 +3577,7 @@ function buildSettingsPanel() {
 /* ── Token estimation ──────────────────────────────────────────────────
    Cheap but calibrated: Latin ≈ 4 chars/token, Cyrillic/CJK ≈ 2.2.
    Good enough to reason about a 4k budget; we never need exactness. */
-function lbcEstTokens(str) {
-    if (!str) return 0;
-    var s = String(str);
-    var nonAscii = (s.match(/[^\x00-\x7F]/g) || []).length;
-    var ascii = s.length - nonAscii;
-    return Math.ceil(ascii / 4 + nonAscii / 2.2);
-}
-
-function lbcEntryTokens(e) {
-    return lbcEstTokens((e._origContent || e.content || '')) + lbcEstTokens(e.comment || '') + 8;
-}
-
-/* ── Category → order tier ────────────────────────────────────────────
-   The ladder that replaces ad-hoc order values. Higher = higher priority
-   = survives budget truncation. Within a tier we keep relative order. */
-var LBC_ORDER_TIERS = {
-    'Core Rule': 1000,
-    'Core Concept': 940,
-    'Creature / Species': 880,
-    'Magic / Technology': 820,
-    'Culture / Custom': 740,
-    'Faction': 660,
-    'Organization': 650,
-    'Location': 560,
-    'Character': 460,
-    'Lore / Legend': 400,
-    'Event / History': 350,
-    'Item / Artifact': 260,
-    'RP Prompt': 120,
-    'Supplementary': 100
-};
-var LBC_TIER_STEP = 10;   // spacing between entries inside one tier
-
-/* Keys that are too common to be safe triggers. A key here fires on
-   ordinary prose and drags its whole entry into every prompt. */
-var LBC_GENERIC_KEYS = [
-    'man','men','woman','women','human','humans','people','person','society','world',
-    'city','town','house','home','room','door','food','water','fire','light','dark',
-    'time','life','death','love','hate','fear','war','peace','power','god','magic',
-    'name','work','game','body','sex','group','new','old','big','small','the','and',
-    'club','bar','size','growth','drug','sport','device','measure','scanner','history',
-    'prompt','event','item','thing','place','area','system','rule','law','order'
-];
-
-/* Tunables. Exposed so they can live in settings later. */
-var LBC_OPT = {
-    bigEntryTokens: 700,      // above this → preventRecursion, needs gating
-    collisionTokenAlarm: 800, // one keyword pulling more than this = alarm
-    shortKeyLen: 4,           // keys this short get matchWholeWords
-    constantBudget: 1200,     // always-on tokens we consider acceptable
-    dupeKeyOverlap: 0.6       // ≥60% shared keys = suspected duplicate pair
-};
+/* Token estimates, order tiers, generic keys and thresholds live in lib/wiring.js. */
 
 
 /* ══════════════════════════════════════
@@ -3781,6 +3736,9 @@ function lbcAudit() {
         }
     }
 
+    /* Entry-standard checks (lib/wiring.js): user-specific text, format, size. */
+    issues = issues.concat(lbcStandardIssues(entries));
+
     var sevRank = { error: 0, warn: 1, info: 2 };
     issues.sort(function (x, y) { return sevRank[x.sev] - sevRank[y.sev]; });
 
@@ -3817,8 +3775,7 @@ function lbcAutoFix(opts) {
             (byCat[c] = byCat[c] || []).push(i);
         }
         for (var cat in byCat) {
-            var base = LBC_ORDER_TIERS[cat];
-            if (base === undefined) base = 300;               // unknown custom category
+            var base = lbcTierFor(cat);                       // custom categories → Supplementary tier
             var list = byCat[cat];
             // keep the author's existing relative ranking inside the tier
             list.sort(function (x, y) { return (entries[y].order || 100) - (entries[x].order || 100); });
