@@ -73,7 +73,7 @@ The model now supplies only **name, category, keys, secondary keys and content**
 
 ### 4. Entry content standard
 
-- **Characters** (`category = Character`): `<npc name="Full Name">` … `</npc>`, using NPC Forge's **Full** and **Condensed** layouts verbatim (hook line, Overview, Appearance, Abilities, Personality / Voice & Mannerisms, Background, Goals, Secrets *narrator only*, Relationships as `**A → B:**`). Relationship lines name both parties; never {{user}}. A new setting **Character layout** (Condensed / Full) picks the default for generated characters; the per-entry editor can switch one entry.
+- **Characters** (`category = Character`): `<npc name="Full Name">` … `</npc>`, using NPC Forge's **Full** and **Condensed** layouts verbatim (hook line, Overview, Appearance, Abilities, Personality / Voice & Mannerisms, Background, Goals, Secrets *narrator only*, Relationships as `**A → B:**`). Relationship lines name both parties; never {{user}}. A new setting **Character layout** (Condensed / Full) picks the default for generated characters — **default Condensed** (user's decision); Full is used only when the user picks it, globally or for one entry in the per-entry editor. Layout text is taken from the NPC Forge source in the user's GitHub (`SillyTavern-NPC-Forge`, `schema.js`), not reconstructed.
 - **Everything else:** `<lore name="Exact Name" type="Category">` … `</lore>`.
 - The `name` attribute equals the entry title (`comment`). Quotes inside names are written `&quot;`.
 
@@ -96,7 +96,7 @@ The model writes each entry as its content block with metadata as extra attribut
 
 - The parser (`lbcParseBlocks`) strips preambles and code fences, extracts every top-level `<npc …>…</npc>` / `<lore …>…</lore>`, reads attributes, and stores the content with only `name` (and `type` for lore) left on the opening tag. Extra per-call attributes: `pair="N"` (merge pairs), `ref="N"` (Convert / Improve, to map back to the source entry), `always="true"`, and a top-level `<book name="…">description</book>` block for calls that also name the world.
 - A block cut off by Stop or length is dropped; the status line reports "N entries parsed, M incomplete skipped". One malformed block never loses the others.
-- Context sent *to* the model (existing entries, parents, merge sources) uses the same blocks: standard entries go in as-is; older entries are wrapped in `<lore name="…" type="…">` with their text unchanged.
+- Context sent *to* the model (existing entries, parents, merge sources) uses the same blocks: `<npc>` and `<lore>` entries go in as-is; older entries are wrapped exactly as NPC Forge wraps them, `<entry title="…">` … `</entry>`, with their text unchanged. The style guide tells the model that each `<npc>`, `<lore>` or `<entry>` block describes only its own subject.
 
 **JSON replies stay** for: auto-categorize, Optimizer patches, merge analysis, Fill fields. Per-field 🎲 / ✨ / ➕ stay plain text.
 
@@ -136,6 +136,10 @@ The model writes each entry as its content block with metadata as extra attribut
 - Settings merge new defaults into old saves. Existing entries, drafts and exports keep working unchanged.
 - Translation display mode keeps translating for reading only; export uses originals as today. Translating tagged content must not touch the tags (translate inner text only).
 - README: remove the user-role feature, document the standard, style guide, Fill fields, Convert, Improve, isolation, new Audit checks, version history.
+
+### 11. Companion change in NPC Forge (pending the user's decision)
+
+NPC Forge 0.3.0 passes `<npc>` entries through unchanged and wraps everything else in `<entry title="…">` (`index.js`, setting-reference builder), and its system prompt names only `<entry>` and `<npc>` blocks. A `<lore>` entry from LoreBook Creator would therefore be double-wrapped. The companion change: pass complete `<lore>` blocks through as-is and add `<lore>` to the system prompt's block rule (unedited-default migration as in 0.3.0).
 
 ## Testing
 
