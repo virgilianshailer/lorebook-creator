@@ -150,11 +150,6 @@ var UI = {
     optAuditHint: 'Instant mechanical audit — no LLM call',
     optOptimizeHint: 'Audit + LLM key deconfliction',
     noEntriesToOptimize: 'No entries to optimize. Generate or load a lorebook first.',
-    reconstructFields: 'Reconstruct Fields',
-    reconstructConfirm: 'Analyze the current entries and fill in the Overview / World / Lore fields?\n\nThis overwrites those fields (except locked ones) based on your entries.',
-    reconstructing: 'Reconstructing world fields from entries...',
-    reconstructDone: 'world fields reconstructed!',
-    noEntriesToReconstruct: 'No entries to analyze. Generate or import some first.',
     describeWorld: 'Describe Your World',
     ideaPlaceholder: 'Describe your world/setting idea in a few sentences or paragraphs...',
     templateLoaded: 'Template loaded',
@@ -184,7 +179,6 @@ var UI = {
     historyLabel: 'History',
     coreRulesLabel: 'Core Rules / Laws',
     coreRules: 'Core Rules of This World',
-    genAllParams: 'Generate All Parameters',
     noEntries: 'No entries yet. Generate entries using the Generate button, or add individual entries below.',
     addEntryByCat: 'Add Entry by Category',
     blankEntry: 'Blank entry',
@@ -241,7 +235,6 @@ var UI = {
     expandSuccess: 'new entries added!',
     exportSuccess: 'entries exported as JSON.',
     importSuccess: 'imported!',
-    allFieldsGen: 'All fields generated!',
     entryCreated: 'entry created!',
     entryRegenerated: 'Entry regenerated!',
     noLLM: 'LLM generation not available.',
@@ -262,6 +255,14 @@ var UI = {
     ideaTranslated: 'Idea translated to English!',
     entryEnhanced: 'Entry improved',
     enhanceEntry: 'Improve',
+    fillFields: 'Fill fields',
+    fillHint: 'Fill the Overview / World / Lore fields from your entries (or from your idea when there are none). You review every value before it is applied; locked fields are never touched.',
+    fillOverwrite: 'Also replace filled fields',
+    fillWorking: 'Reading the entries...',
+    fillReviewHint: 'Review the proposed values. Uncheck any you want to skip, then Apply.',
+    fillNothing: 'Every unlocked field is already filled. Tick "Also replace filled fields" to refresh them.',
+    fillNoChanges: 'Nothing new to fill in.',
+    fillDone: 'field(s) filled.',
     convert: 'Convert to standard',
     convertHint: 'Rewrite entries that are not yet <npc>/<lore> blocks into the standard format. You review every entry before it changes.',
     convertProgress: 'Converting',
@@ -450,43 +451,33 @@ var PROMPTS = {
         'Categories (use these exact names as type): ' + ENTRY_CATEGORIES.join(', ') + '.',
 
     generateField:
-        '[OOC: You are a world-building assistant. Generate a value for "{{FIELD_NAME}}".\n\n' +
+        'TASK: Write the "{{FIELD_NAME}}" field for this world. Keep it concise and consistent with the context and the entries.\n\n' +
         'WORLD CONTEXT:\n{{CONTEXT}}\n\n' +
-        '{{OPTIONS_HINT}}' +
-        'Respond with ONLY the value. No JSON, no explanation. Same language as context.]',
+        '{{ENTRIES_BLOCK}}' +
+        '{{OPTIONS_HINT}}',
 
     enhanceField:
-        '[OOC: You are a creative world-building assistant. Your task is to rewrite and greatly EXPAND the field "{{FIELD_NAME}}".\n\n' +
+        'TASK: Tighten and clarify the "{{FIELD_NAME}}" field and add what is missing, staying consistent with the context and the entries. ' +
+        'Keep every existing fact. Stay under about {{MAX_CHARS}} characters.\n\n' +
         'WORLD CONTEXT:\n{{CONTEXT}}\n\n' +
-        'CURRENT TEXT:\n{{CURRENT_TEXT}}\n\n' +
-        'TASK:\n' +
-        '1. Rewrite the text to be significantly longer, more detailed, and artistic.\n' +
-        '2. Add rich world-building details, nuance, and depth based on the context.\n' +
-        '3. Do not contradict existing facts.\n\n' +
-        'Respond with ONLY the improved text. No JSON, no formatting, just the text. Same language as context.]',
+        '{{ENTRIES_BLOCK}}' +
+        'CURRENT TEXT:\n{{CURRENT_TEXT}}',
 
     addMoreField:
-        '[OOC: You are a creative world-building assistant. Your task is to ADD NEW concepts, items, or lore to the field "{{FIELD_NAME}}".\n\n' +
+        'TASK: Add NEW material to the "{{FIELD_NAME}}" field: things the current text does not already cover, consistent with the context and the entries. ' +
+        'Reply with only the new text; it will be appended. Match the current text\'s style and keep it concise.\n\n' +
         'WORLD CONTEXT:\n{{CONTEXT}}\n\n' +
-        'CURRENT CONTENT OF THIS FIELD:\n{{CURRENT_TEXT}}\n\n' +
-        'TASK:\n' +
-        '1. Brainstorm and generate NEW, additional content for this specific field (e.g., new factions, new locations, new historical events, new rules).\n' +
-        '2. DO NOT repeat what is already in the CURRENT CONTENT. Expand the world.\n' +
-        '3. Match the tone and formatting of the current content.\n\n' +
-        'Respond with ONLY the newly generated text (it will be appended to the existing text). No JSON, no headers. Same language as context.]',
+        '{{ENTRIES_BLOCK}}' +
+        'CURRENT CONTENT OF THIS FIELD:\n{{CURRENT_TEXT}}',
 
-    generateAllFields:
-        '[OOC: You are a world-building assistant. Fill ALL parameters.\n\n' +
-        'KNOWN INFO:\n{{CONTEXT}}\n\n' +
-        '{{LOCKED_BLOCK}}' +
-        'JSON:\n{\n"worldName":"","worldDescription":"",\n"era":"","worldType":"",\n' +
-        '"tone":"","themes":"","mainConflict":"",\n"geography":"","factions":"",\n' +
-        '"magicSystem":"","techLevel":"",\n"history":"","coreRules":"",\n' +
-        '"userRole":"","userRoleDescription":""\n}\n\n' +
-        'worldType: realistic,fantasy,scifi,horror,postapoc,urban_fantasy,steampunk,mythological,custom\n' +
-        'userRole: observer,participant,keyplayer,ruler,godlike\n' +
-        'era: prehistoric,ancient,medieval,renaissance,early_modern,industrial,modern,near_future,far_future,timeless,custom\n' +
-        'Same language as context. ONLY JSON!]',
+
+    fillFields:
+        'TASK: {{SOURCE_TASK}}\n\n' +
+        '{{SOURCE_BLOCK}}' +
+        '{{KNOWN_BLOCK}}' +
+        'FIELDS TO FILL:\n{{FIELD_LIST}}\n\n' +
+        'Reply with one JSON object holding exactly these keys. Keep values concise: a short phrase for short fields, two to five sentences for the others. ' +
+        'Use "" for a field the material says nothing about. Write in the language of the material.',
 
     generateSingleEntry:
         'TASK: Write ONE new entry of type "{{ENTRY_TYPE}}" that fits this world. It must be a new subject, not one of the existing entries.\n' +
@@ -517,27 +508,6 @@ var PROMPTS = {
         'EXISTING ENTRIES (don\'t duplicate them):\n{{EXISTING_SUMMARY}}\n\n' +
         'Categories (use these exact names as type): ' + ENTRY_CATEGORIES.join(', ') + '.',
 
-    reconstructWorld:
-        '[OOC: You are a world-building analyst. Below is a set of existing LoreBook entries. ' +
-        'Read them carefully and INFER the high-level world description fields from them. ' +
-        'Do NOT invent facts that contradict the entries — summarize and synthesize what is actually there.\n\n' +
-        'EXISTING ENTRIES:\n{{ENTRIES_SUMMARY}}\n\n' +
-        'Produce a JSON object describing the overall world. Fields:\n' +
-        '- "worldName": a fitting name for this world/setting (short)\n' +
-        '- "worldDescription": 2-4 sentence overview of the setting\n' +
-        '- "worldType": EXACTLY one of: realistic, fantasy, scifi, horror, postapoc, urban_fantasy, steampunk, mythological, custom\n' +
-        '- "era": EXACTLY one of: prehistoric, ancient, medieval, renaissance, early_modern, industrial, modern, near_future, far_future, timeless, custom\n' +
-        '- "tone": the atmosphere/mood of the setting (short phrase)\n' +
-        '- "themes": key recurring themes (comma-separated)\n' +
-        '- "mainConflict": the central tension or conflict of the world\n' +
-        '- "geography": notable places / the physical setting (summary)\n' +
-        '- "factions": the major factions or power groups (summary)\n' +
-        '- "magicSystem": how magic/special powers work (or "None" if not applicable)\n' +
-        '- "techLevel": the level/kind of technology present\n' +
-        '- "history": key historical background drawn from the entries\n' +
-        '- "coreRules": the fundamental rules/laws that govern this world\n\n' +
-        'Write in the SAME LANGUAGE as the entries. Leave a field as an empty string only if the entries truly say nothing about it.\n' +
-        'Respond ONLY with valid JSON. ONLY JSON!]',
 
     autoCategorize:
         '[OOC: You are a LoreBook / World Info librarian. Below is a numbered list of entries, each with its current category, ' +
@@ -1199,55 +1169,6 @@ async function doAdvancedGenerate() {
 /* Reconstruct the Overview/World/Lore fields by analyzing the current entries.
    Useful after importing an existing LoreBook: fills in worldName, type, era,
    tone, factions, history, core rules, etc. Locked fields are never overwritten. */
-async function doReconstructWorld() {
-    if (!lbcHasLLM()) throw new Error(T('noLLM'));
-    if (!lbcData.entries.length) throw new Error(T('noEntriesToReconstruct'));
-
-    var prompt = PROMPTS.reconstructWorld.replace('{{ENTRIES_SUMMARY}}', getExistingEntriesSummary());
-
-    var raw = await lbcGen({ system: DATA_GUIDE, prompt: prompt });
-    var data = parseJSON(raw);
-    if (!data) throw new Error('Failed to parse reconstruction.');
-
-    // Validate select-type fields against known IDs.
-    if (data.worldType && !WORLD_TYPES.find(function (t) { return t.id === data.worldType; })) data.worldType = 'custom';
-    if (data.era && !ERA_PRESETS.find(function (e) { return e.id === data.era; })) data.era = 'custom';
-
-    // Map of returned keys -> lbcData fields (all live in Overview/World/Lore tabs).
-    var fieldMap = {
-        worldName: 'worldName', worldDescription: 'worldDescription',
-        worldType: 'worldType', era: 'era', tone: 'tone', themes: 'themes',
-        mainConflict: 'mainConflict', geography: 'geography', factions: 'factions',
-        magicSystem: 'magicSystem', techLevel: 'techLevel', history: 'history',
-        coreRules: 'coreRules'
-    };
-
-    var applied = 0;
-    for (var key in fieldMap) {
-        if (!fieldMap.hasOwnProperty(key)) continue;
-        var target = fieldMap[key];
-        // Never overwrite a locked field.
-        if (lbcData.locked && lbcData.locked[target]) continue;
-        var val = data[key];
-        if (val === undefined || val === null) continue;
-        if (typeof val === 'string' && !val.trim()) continue;
-        lbcData[target] = (typeof val === 'string') ? val : String(val);
-        applied++;
-    }
-
-    // Translate the freshly filled text fields if translation is active.
-    if (lbcData._translated && translateFn) {
-        for (var k in fieldMap) {
-            if (!fieldMap.hasOwnProperty(k)) continue;
-            var tf = fieldMap[k];
-            if (lbcData.locked && lbcData.locked[tf]) continue;
-            if (tf === 'worldType' || tf === 'era') continue; // these are IDs, not prose
-            if (lbcData[tf]) lbcData[tf] = await tr(lbcData[tf]);
-        }
-    }
-
-    return { applied: applied };
-}
 
 /* Ask the LLM to assign the best category to every existing entry, then map each
    answer onto a canonical built-in (or a kept custom category). Only the category
@@ -1317,6 +1238,7 @@ async function doGenerateField(fieldKey, fieldLabel) {
     var prompt = PROMPTS.generateField
         .replace('{{FIELD_NAME}}', fieldLabel)
         .replace('{{CONTEXT}}', context)
+        .replace('{{ENTRIES_BLOCK}}', lbcFieldEntriesBlock(fieldKey))
         .replace('{{OPTIONS_HINT}}', '');
 
     var raw = await lbcGen({ system: FIELD_GUIDE, prompt: prompt });
@@ -1328,24 +1250,18 @@ async function doGenerateField(fieldKey, fieldLabel) {
 
 async function doEnhanceField(fieldKey, fieldLabel) {
     if (!lbcHasLLM()) throw new Error(T('noLLM'));
-    var context = gatherContext();
     var currentText = lbcData[fieldKey] || '';
+    if (!currentText.trim()) return await doGenerateField(fieldKey, fieldLabel);
 
-    if (!currentText.trim()) {
-        var genPrompt = '[OOC: Generate detailed content for the world parameter "{{FIELD_NAME}}".\n\nCONTEXT:\n{{CONTEXT}}\n\nWrite a detailed, artistic entry. Output ONLY the text.]'
-            .replace('{{FIELD_NAME}}', fieldLabel)
-            .replace('{{CONTEXT}}', context);
-        var rawGen = await lbcGen({ system: FIELD_GUIDE, prompt: genPrompt });
-        lbcData[fieldKey] = await translateFieldIfNeeded(rawGen.trim());
-    } else {
-        var prompt = PROMPTS.enhanceField
-            .replace('{{CONTEXT}}', context)
-            .replace('{{FIELD_NAME}}', fieldLabel)
-            .replace('{{CURRENT_TEXT}}', currentText);
-        var raw = await lbcGen({ system: FIELD_GUIDE, prompt: prompt });
-        var cleanRaw = raw.trim().replace(/^["'`]+|["'`]+$/g, '').trim();
-        lbcData[fieldKey] = await translateFieldIfNeeded(cleanRaw);
-    }
+    var prompt = PROMPTS.enhanceField
+        .replace('{{CONTEXT}}', gatherContext())
+        .replace('{{FIELD_NAME}}', fieldLabel)
+        .replace('{{ENTRIES_BLOCK}}', lbcFieldEntriesBlock(fieldKey))
+        .replace('{{MAX_CHARS}}', String(Math.max(200, Math.round(currentText.length * 1.5))))
+        .replace('{{CURRENT_TEXT}}', currentText);
+    var raw = await lbcGen({ system: FIELD_GUIDE, prompt: prompt });
+    var cleanRaw = raw.trim().replace(/^["'`]+|["'`]+$/g, '').trim();
+    lbcData[fieldKey] = await translateFieldIfNeeded(cleanRaw);
     return lbcData[fieldKey];
 }
 
@@ -1361,6 +1277,7 @@ async function doAddMoreField(fieldKey, fieldLabel) {
     var prompt = PROMPTS.addMoreField
         .replace('{{CONTEXT}}', context)
         .replace('{{FIELD_NAME}}', fieldLabel)
+        .replace('{{ENTRIES_BLOCK}}', lbcFieldEntriesBlock(fieldKey))
         .replace('{{CURRENT_TEXT}}', currentText);
     
     var raw = await lbcGen({ system: FIELD_GUIDE, prompt: prompt });
@@ -1371,70 +1288,6 @@ async function doAddMoreField(fieldKey, fieldLabel) {
     return lbcData[fieldKey];
 }
 
-async function doGenerateAllFields() {
-    if (!lbcHasLLM()) throw new Error(T('noLLM'));
-    var seedParts = [];
-    if (lbcData.simpleIdea) seedParts.push('Idea: ' + lbcData.simpleIdea);
-    if (lbcData.worldType) {
-        var _wt = WORLD_TYPES.find(function (t) { return t.id === lbcData.worldType; });
-        seedParts.push('Type: ' + (_wt ? _wt.label : lbcData.worldType));
-    }
-    var _eraText = '';
-    if (lbcData.era === 'custom') _eraText = lbcData.eraCustom || 'Custom era';
-    else if (lbcData.era) {
-        var _ep = ERA_PRESETS.find(function (p) { return p.id === lbcData.era; });
-        _eraText = _ep ? (_ep.label + ' (' + _ep.range + ')') : lbcData.era;
-    }
-    if (_eraText) seedParts.push('Era: ' + _eraText);
-    var _textFields = ['worldName','worldDescription','tone','themes','mainConflict',
-        'geography','factions','magicSystem','techLevel','history','coreRules','userRoleDescription'];
-    for (var _li = 0; _li < _textFields.length; _li++) {
-        var _lf = _textFields[_li];
-        if (isLocked(_lf) && lbcData[_lf]) seedParts.push(_lf + ': ' + lbcData[_lf]);
-    }
-    if (isLocked('userRole') && lbcData.userRole) seedParts.push('userRole: ' + lbcData.userRole);
-    var seedContext = seedParts.join('\n') || '(Generate a creative world)';
-    var prompt = PROMPTS.generateAllFields
-        .replace('{{CONTEXT}}', seedContext)
-        .replace('{{LOCKED_BLOCK}}', getLockedBlock());
-
-    var raw = await lbcGen({ system: DATA_GUIDE, prompt: prompt });
-    var data = parseJSON(raw);
-    if (!data) throw new Error('Failed to parse LLM response.');
-
-    var fieldMap = {
-        worldName: 'worldName', worldDescription: 'worldDescription',
-        era: 'era', worldType: 'worldType',
-        tone: 'tone', themes: 'themes', mainConflict: 'mainConflict',
-        geography: 'geography', factions: 'factions',
-        magicSystem: 'magicSystem', techLevel: 'techLevel',
-        history: 'history', coreRules: 'coreRules',
-        userRole: 'userRole', userRoleDescription: 'userRoleDescription'
-    };
-
-    for (var k in fieldMap) {
-        if (!fieldMap.hasOwnProperty(k)) continue;
-        var fk = fieldMap[k];
-        if (isLocked(fk) || !data[k]) continue;
-        if (fk === 'worldType') {
-            if (!WORLD_TYPES.find(function (t) { return t.id === data[k]; })) data[k] = 'custom';
-        }
-        if (fk === 'era') {
-            if (!ERA_PRESETS.find(function (e) { return e.id === data[k]; })) {
-                lbcData.eraCustom = data[k]; data[k] = 'custom';
-            }
-        }
-        if (fk === 'userRole') {
-            if (!USER_ROLES.find(function (r) { return r.id === data[k]; })) data[k] = 'participant';
-        }
-        var val = data[k];
-        if (fk !== 'worldType' && fk !== 'era' && fk !== 'userRole') {
-            val = await translateFieldIfNeeded(val);
-        }
-        lbcData[fk] = val;
-    }
-    return data;
-}
 
 async function doGenerateSingleEntry(category, hint) {
     if (!lbcHasLLM()) throw new Error(T('noLLM'));
@@ -2308,6 +2161,160 @@ function normalizeEntries(arr) {
 }
 
 /* ══════════════════════════════════════
+   WORLD FIELDS: Fill fields + per-field digests
+   ══════════════════════════════════════ */
+
+var LBC_FILL_FIELDS = [
+    ['worldName', 'a short name for the world'],
+    ['worldDescription', 'two to four sentence overview of the setting'],
+    ['worldType', 'EXACTLY one of: realistic, fantasy, scifi, horror, postapoc, urban_fantasy, steampunk, mythological, custom'],
+    ['era', 'EXACTLY one of: prehistoric, ancient, medieval, renaissance, early_modern, industrial, modern, near_future, far_future, timeless, or a short custom era name'],
+    ['tone', 'the atmosphere / mood (short phrase)'],
+    ['themes', 'key recurring themes, comma-separated'],
+    ['mainConflict', 'the central tension of the world'],
+    ['geography', 'notable places and the physical setting'],
+    ['factions', 'the major factions and power groups'],
+    ['magicSystem', 'how magic or special powers work, or "None"'],
+    ['techLevel', 'the level and kind of technology'],
+    ['history', 'key historical background'],
+    ['coreRules', 'the fundamental rules that govern this world']
+];
+
+/* Which entry categories inform each field's 🎲 / ✨ / ➕ (null = all). */
+var LBC_FIELD_SOURCES = {
+    geography: ['Location'],
+    factions: ['Faction', 'Organization'],
+    magicSystem: ['Magic / Technology'],
+    history: ['Event / History'],
+    coreRules: ['Core Rule', 'Core Concept']
+};
+
+var LBC_DIGEST_PRIORITY = ['Core Rule', 'Core Concept', 'Faction', 'Organization', 'Location', 'Magic / Technology', 'Event / History'];
+
+/* Full entries as context blocks, most world-defining first, up to a token budget. */
+function lbcEntriesDigest(budgetTokens, cats) {
+    var list = lbcData.entries.map(function (e, i) { return { e: e, i: i }; })
+        .filter(function (x) { return !cats || cats.indexOf(x.e.category) !== -1; });
+    var rank = function (c) { var r = LBC_DIGEST_PRIORITY.indexOf(c); return r === -1 ? LBC_DIGEST_PRIORITY.length : r; };
+    list.sort(function (a, b) { return (rank(a.e.category) - rank(b.e.category)) || (a.i - b.i); });
+    var out = [], used = 0, skipped = 0;
+    list.forEach(function (x) {
+        var block = wrapForContext({ comment: x.e._origComment || x.e.comment, content: x.e._origContent || x.e.content || '' });
+        var t = lbcEstTokens(block);
+        if (used + t > budgetTokens && out.length) { skipped++; return; }
+        out.push(block); used += t;
+    });
+    if (skipped) out.push('[' + skipped + ' more entries omitted to save space]');
+    return out.join('\n');
+}
+
+function lbcFieldEntriesBlock(fieldKey) {
+    if (!lbcData.entries.length) return '';
+    var d = lbcEntriesDigest(2000, LBC_FIELD_SOURCES[fieldKey] || null);
+    return d ? 'RELEVANT ENTRIES (canon):\n' + d + '\n\n' : '';
+}
+
+function lbcFieldLabelText(key, val) {
+    if (key === 'worldType') { var wt = WORLD_TYPES.find(function (t) { return t.id === val; }); return wt ? wt.label : val; }
+    if (key === 'era') {
+        if (val === 'custom') return lbcData.eraCustom || 'Custom';
+        var ep = ERA_PRESETS.find(function (p) { return p.id === val; }); return ep ? ep.label : val;
+    }
+    return val;
+}
+
+/* Ask for every unlocked field that is empty (or every unlocked field with
+   overwrite), then return proposals for review. Nothing is applied here. */
+async function doFillFields(opts) {
+    if (!lbcHasLLM()) throw new Error(T('noLLM'));
+    var overwrite = !!(opts && opts.overwrite);
+    var isEmpty = function (k) {
+        if (k === 'era') return !lbcData.era || (lbcData.era === 'custom' && !lbcData.eraCustom);
+        return !String(lbcData[k] || '').trim();
+    };
+    var targets = LBC_FILL_FIELDS.filter(function (f) { return !isLocked(f[0]) && (overwrite || isEmpty(f[0])); });
+    if (!targets.length) throw new Error(T('fillNothing'));
+
+    var hasEntries = lbcData.entries.length > 0;
+    var known = LBC_FILL_FIELDS.filter(function (f) { return !isEmpty(f[0]) && targets.indexOf(f) === -1; })
+        .map(function (f) { return f[0] + ': ' + lbcFieldLabelText(f[0], lbcData[f[0]]); });
+    var prompt = PROMPTS.fillFields
+        .replace('{{SOURCE_TASK}}', hasEntries
+            ? 'Describe the world of this lorebook by filling the fields below. Summarize what the entries actually say; never contradict them.'
+            : 'Fill the fields below for a new world built from this idea and the known details.')
+        .replace('{{SOURCE_BLOCK}}', hasEntries
+            ? 'ENTRIES:\n' + lbcEntriesDigest(12000, null) + '\n\n'
+            : 'IDEA:\n' + (lbcData.simpleIdea || '(none: be creative)') + '\n\n')
+        .replace('{{KNOWN_BLOCK}}', known.length ? 'KNOWN FIELDS (keep consistent with them):\n' + known.join('\n') + '\n\n' : '')
+        .replace('{{FIELD_LIST}}', targets.map(function (f) { return '- "' + f[0] + '": ' + f[1]; }).join('\n'));
+
+    var raw = await lbcGen({ system: DATA_GUIDE, prompt: prompt });
+    var data = parseJSON(raw);
+    if (!data) throw new Error('Failed to parse the field values.');
+
+    var proposals = [];
+    targets.forEach(function (f) {
+        var k = f[0], v = data[k];
+        if (v === undefined || v === null) return;
+        v = String(v).trim(); if (!v) return;
+        var next = { value: v, eraCustom: null };
+        if (k === 'worldType' && !WORLD_TYPES.find(function (t) { return t.id === v; })) next.value = 'custom';
+        if (k === 'era' && !ERA_PRESETS.find(function (p) { return p.id === v; })) { next.value = 'custom'; next.eraCustom = v; }
+        var oldText = lbcFieldLabelText(k, lbcData[k] || '');
+        var newText = (k === 'era' && next.eraCustom) ? next.eraCustom : lbcFieldLabelText(k, next.value);
+        if (String(oldText || '') === String(newText)) return;
+        proposals.push({ field: k, old: oldText || '', text: newText, value: next.value, eraCustom: next.eraCustom });
+    });
+    return proposals;
+}
+
+function lbcShowFillModal(proposals) {
+    $('#lbc-fill-modal, #lbc-fill-overlay').remove();
+    var h = '<div id="lbc-fill-overlay"></div><div id="lbc-fill-modal">' +
+        '<div class="lbc-le-head"><span>🪄 ' + esc(T('fillFields')) + '</span><span class="lbc-le-x" id="lbc-fill-close">×</span></div>' +
+        '<div class="lbc-le-body"><div class="lbc-le-hint">' + esc(T('fillReviewHint')) + '</div>';
+    proposals.forEach(function (p) {
+        h += '<div class="lbc-le-diff"><label class="lbc-le-diff-head"><input type="checkbox" class="lbc-fill-cb" data-field="' + esc(p.field) + '" checked> <strong>' + esc(p.field) + '</strong></label>' +
+            (p.old ? '<div class="lbc-le-old"><span>' + esc(T('llmEditBefore')) + '</span>' + esc(p.old) + '</div>' : '') +
+            '<div class="lbc-le-new"><span>' + esc(T('llmEditAfter')) + '</span>' + esc(p.text) + '</div></div>';
+    });
+    h += '</div><div class="lbc-le-foot"><span style="flex:1"></span>' +
+        '<button class="menu_button lbc-btn-success" id="lbc-fill-apply"><i class="fa-solid fa-check"></i> ' + esc(T('llmEditApply')) + '</button></div></div>';
+    $('body').append(h);
+    $('#lbc-fill-close, #lbc-fill-overlay').on('click', function () { $('#lbc-fill-modal, #lbc-fill-overlay').remove(); });
+    $('#lbc-fill-apply').on('click', async function () {
+        var byField = {}; proposals.forEach(function (p) { byField[p.field] = p; });
+        var picked = $('.lbc-fill-cb:checked').map(function () { return $(this).data('field'); }).get();
+        for (var i = 0; i < picked.length; i++) {
+            var p = byField[picked[i]]; if (!p || isLocked(p.field)) continue;
+            if (p.field === 'worldType' || p.field === 'era') {
+                lbcData[p.field] = p.value;
+                if (p.field === 'era' && p.eraCustom) lbcData.eraCustom = p.eraCustom;
+            } else {
+                lbcData[p.field] = await translateFieldIfNeeded(p.value);
+            }
+        }
+        $('#lbc-fill-modal, #lbc-fill-overlay').remove();
+        renderBody();
+        showStatus(picked.length + ' ' + T('fillDone'), 'success');
+    });
+}
+
+async function doUIFill() {
+    if (lbcBusy) return;
+    lbcBusy = true;
+    var $b = $('.lbc-fill-btn').prop('disabled', true);
+    showStatus(T('fillWorking'), 'info');
+    try {
+        var proposals = await doFillFields({ overwrite: !!lbcData.fillOverwrite });
+        if (!proposals.length) showStatus(T('fillNoChanges'), 'info');
+        else { lbcShowFillModal(proposals); $('#lbc-status').hide(); }
+    } catch (e) { showStatus(e.message, 'error'); E('Fill fields:', e); }
+    $b.prop('disabled', false);
+    lbcBusy = false;
+}
+
+/* ══════════════════════════════════════
    CONVERT TO STANDARD (<npc> / <lore>)
    ══════════════════════════════════════ */
 
@@ -2643,18 +2650,8 @@ function bindPanelEvents() {
         lbcBusy = false;
     });
 
-    $(document).on('click', '.lbc-reconstruct-btn', async function () {
-        if (lbcBusy) return;
-        lbcBusy = true;
-        $(this).html('<i class="fa-solid fa-circle-notch fa-spin"></i> ' + esc(T('reconstructFields')));
-        showStatus(T('reconstructing'), 'info');
-        try {
-            var res = await doReconstructWorld();
-            renderBody();
-            showStatus(res.applied + ' ' + T('reconstructDone'), 'success');
-        } catch (e) { showStatus(e.message, 'error'); }
-        lbcBusy = false;
-    });
+    $(document).on('click', '.lbc-fill-btn', doUIFill);
+    $(document).on('change', '#lbc-fill-overwrite', function () { lbcData.fillOverwrite = this.checked; });
 
     $(document).on('click', '.lbc-autocat-btn', async function () {
         if (lbcBusy) return;
@@ -2701,13 +2698,6 @@ function bindPanelEvents() {
         lbcBusy = false;
     });
 
-    $(document).on('click', '#lbc-gen-all-fields', async function () {
-        if (lbcBusy) return; lbcBusy = true;
-        $(this).prop('disabled', true).html('<i class="fa-solid fa-circle-notch fa-spin"></i> ' + T('generating'));
-        try { await doGenerateAllFields(); renderBody(); showStatus(T('allFieldsGen'), 'success'); }
-        catch (e) { showStatus(e.message, 'error'); }
-        lbcBusy = false;
-    });
 
     $(document).on('click', '.lbc-lock-btn', function () {
         var key = $(this).data('key'); toggleLock(key);
@@ -3169,8 +3159,10 @@ function renderSimple($b) {
 
 function renderOverview($b) {
     var h = '';
-    h += '<button class="menu_button lbc-btn-primary" id="lbc-gen-all-fields" style="width:100%;font-size:12px!important;padding:6px!important;border-radius:8px!important;margin-bottom:10px">' +
-        '<i class="fa-solid fa-wand-magic-sparkles"></i> ' + esc(T('genAllParams')) + '</button>';
+    h += '<div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">' +
+        '<button class="menu_button lbc-btn-primary lbc-fill-btn" id="lbc-fill-fields" style="flex:1;font-size:12px!important;padding:6px!important;border-radius:8px!important" title="' + esc(T('fillHint')) + '">' +
+        '<i class="fa-solid fa-wand-magic-sparkles"></i> ' + esc(T('fillFields')) + '</button>' +
+        '<label class="checkbox_label" style="font-size:11px;white-space:nowrap"><input type="checkbox" id="lbc-fill-overwrite"' + (lbcData.fillOverwrite ? ' checked' : '') + '> ' + esc(T('fillOverwrite')) + '</label></div>';
 
     h += '<div class="lbc-section-title">🌍 ' + esc(T('worldIdentity')) + '</div>';
     h += fld('worldName', T('worldName'));
@@ -3261,7 +3253,7 @@ function renderEntries($b) {
     } else {
         h += '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">';
         h += renderEntriesStats();
-        h += '<button class="menu_button lbc-reconstruct-btn" style="font-size:11px!important;padding:5px 12px!important;border-radius:7px!important;white-space:nowrap" title="' + esc(T('reconstructConfirm')) + '"><i class="fa-solid fa-wand-sparkles"></i> ' + esc(T('reconstructFields')) + '</button>';
+        h += '<button class="menu_button lbc-fill-btn" style="font-size:11px!important;padding:5px 12px!important;border-radius:7px!important;white-space:nowrap" title="' + esc(T('fillHint')) + '"><i class="fa-solid fa-wand-sparkles"></i> ' + esc(T('fillFields')) + '</button>';
         h += '<button class="menu_button lbc-autocat-btn" style="font-size:11px!important;padding:5px 12px!important;border-radius:7px!important;white-space:nowrap" title="' + esc(T('autoCategorizeConfirm')) + '"><i class="fa-solid fa-tags"></i> ' + esc(T('autoCategorize')) + '</button>';
         h += '<button class="menu_button lbc-convert-btn" style="font-size:11px!important;padding:5px 12px!important;border-radius:7px!important;white-space:nowrap" title="' + esc(T('convertHint')) + '"><i class="fa-solid fa-cubes"></i> ' + esc(T('convert')) + '</button>';
         h += '<button class="menu_button lbc-audit-btn" style="font-size:11px!important;padding:5px 12px!important;border-radius:7px!important;white-space:nowrap" title="' + esc(T('optAuditHint')) + '"><i class="fa-solid fa-stethoscope"></i> ' + esc(T('audit')) + '</button>';

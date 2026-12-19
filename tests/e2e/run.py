@@ -316,6 +316,75 @@ def convert(c):
     user = requests()[-1]['messages'][1]['content']
     check('ref="0"' in user and 'ref="2"' in user, 'sources lack ref numbers')
 
+
+FIELD_KEYS = ['worldName', 'worldDescription', 'worldType', 'era', 'tone', 'themes', 'mainConflict', 'geography', 'factions',
+              'magicSystem', 'techLevel', 'history', 'coreRules']
+FILL_REPLY = json.dumps({'worldName': 'Drowned Reach', 'worldDescription': 'A flooded city.', 'worldType': 'fantasy', 'era': 'industrial',
+    'tone': 'Hopeful', 'themes': 'debt, salvage', 'mainConflict': 'Guild war over the sunken vault.', 'geography': 'New geo.',
+    'factions': 'Brine Compact; Ashen Choir', 'magicSystem': 'None', 'techLevel': 'Diving bells', 'history': 'The flood of 1820.',
+    'coreRules': 'Salvage belongs to the finder.'})
+
+def fill_fixture(c, entries=True):
+    blank = {k: '' for k in FIELD_KEYS}
+    blank.update({'geography': 'Existing geo.', 'tone': 'Grim', 'simpleIdea': 'a sky archipelago of kite towns'})
+    c.set_data(blank)
+    c.set_data({'locked': {'tone': True}})
+    ents = []
+    if entries:
+        rule = '<lore name="Law of Salvage" type="Core Rule">\n' + ('Salvage law clause. ' * 600) + 'COREEND\n</lore>'
+        ents = [LEGACY('Law of Salvage', 'Core Rule', rule, 1000), LEGACY('Ashfall Docks', 'Location', 'DOCKMARK harbor of rafts.', 560),
+                LEGACY('Brine Compact', 'Faction', 'A guild.', 660), LEGACY('Mara Quill', 'Character', 'A diver.', 460),
+                LEGACY('Old Flood', 'Event / History', 'The flood.', 350)]
+    c.set_data({'entries': ents, 'mode': 'advanced', 'activeTab': 'overview'})
+    c.open_lbc('advanced')
+    c.page.click('.lbc-tab[data-tab="overview"]')
+
+def run_fill(c, overwrite=False):
+    if overwrite: c.page.check('#lbc-fill-overwrite')
+    queue(FILL_REPLY)
+    c.page.click('.lbc-fill-btn >> nth=0')
+    c.page.wait_for_selector('#lbc-fill-apply', state='visible', timeout=30000)
+    return c.page.eval_on_selector_all('.lbc-fill-cb', 'els => els.map(e => e.dataset.field)')
+
+@scenario
+def fill_from_entries(c):
+    reset(); fill_fixture(c)
+    listed = run_fill(c)
+    check('geography' not in listed and 'tone' not in listed, 'filled/locked listed: %s' % listed)
+    check('mainConflict' in listed and 'coreRules' in listed, 'missing proposals: %s' % listed)
+    check(c.lbc()['mainConflict'] == '', 'applied before review')
+    body = requests()[-1]
+    check('COREEND' in body['messages'][1]['content'], 'Core Rule not sent in full')
+    check('data assistant' in body['messages'][0]['content'], 'Fill fields should use the data guide')
+    check('USER ROLE' not in body['messages'][1]['content'] and 'userRole' not in body['messages'][1]['content'], 'role still requested')
+    c.page.click('#lbc-fill-apply')
+    d = c.lbc()
+    check(d['mainConflict'] == 'Guild war over the sunken vault.' and d['geography'] == 'Existing geo.' and d['tone'] == 'Grim', 'apply wrong')
+
+@scenario
+def fill_overwrite(c):
+    reset(); fill_fixture(c)
+    listed = run_fill(c, overwrite=True)
+    check('geography' in listed, 'overwrite should list geography: %s' % listed)
+    check('tone' not in listed, 'locked tone listed')
+
+@scenario
+def fill_from_idea(c):
+    reset(); fill_fixture(c, entries=False)
+    run_fill(c)
+    check('sky archipelago' in requests()[-1]['messages'][1]['content'], 'idea not used')
+
+@scenario
+def field_dice_uses_entries(c):
+    reset(); fill_fixture(c)
+    c.set_data({'geography': ''}); c.page.click('.lbc-tab[data-tab="world"]')
+    queue('Flooded streets.')
+    c.page.click('.lbc-gen-field-btn[data-field="geography"]')
+    c.page.wait_for_function("() => window.LorebookCreator.getData().geography === 'Flooded streets.'", timeout=30000)
+    user = requests()[-1]['messages'][1]['content']
+    check('DOCKMARK' in user, '🎲 Geography did not see the Location entry')
+    check('COREEND' not in user, '🎲 Geography should only see Location entries')
+
 # ---------- runner ----------
 def main(names):
     if names == ['all']: names = list(SCENARIOS)
@@ -339,8 +408,8 @@ def main(names):
                     failed.append(n); print('FAIL', n, '-', str(e).splitlines()[0][:400])
                     page.screenshot(path=f'/tmp/e2e-{n}.png')
                 finally:
-                    c.js("() => { window.LorebookCreator && window.LorebookCreator.close(); $('.lbc-modal, .lbc-optimizer-modal').remove(); }")
-                    c.js("() => { const d = window.LorebookCreator.getData(); d.entries = []; d.locked = {}; }")
+                    c.js("() => { window.LorebookCreator && window.LorebookCreator.close(); $('[id^=lbc-][id$=-modal], [id^=lbc-][id$=-overlay]').not('#lbc-panel-overlay').remove(); }")
+                    c.js("() => { const d = window.LorebookCreator.getData(); d.entries = []; d.locked = {}; d.fillOverwrite = false; d.categoryFilter = 'all'; }")
             if errors: print('PAGE ERRORS:', *errors[:10], sep='\n  ')
             browser.close()
     finally:
