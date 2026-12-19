@@ -385,6 +385,15 @@ def field_dice_uses_entries(c):
     check('DOCKMARK' in user, '🎲 Geography did not see the Location entry')
     check('COREEND' not in user, '🎲 Geography should only see Location entries')
 
+
+@scenario
+def no_role(c):
+    """No user-role section in the Overview, and no role in any request."""
+    reset(); c.set_data({'mode': 'advanced'}); c.open_lbc('advanced'); c.page.click('.lbc-tab[data-tab="overview"]')
+    check(c.page.locator('[data-cat^="__role__"]').count() == 0, 'role chips still rendered')
+    check('userRoleDescription' not in c.page.content(), 'role description field still rendered')
+    check('userRole' not in c.lbc(), 'userRole still in state')
+
 # ---------- runner ----------
 def main(names):
     if names == ['all']: names = list(SCENARIOS)

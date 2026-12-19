@@ -50,8 +50,6 @@ var lbcData = {
     eraCustom: '',
     worldType: '',
     worldScale: 3,
-    userRole: 'participant',
-    userRoleDescription: '',
     tone: '',
     themes: '',
     mainConflict: '',
@@ -161,9 +159,6 @@ var UI = {
     era: 'Era / Time Period',
     eraCustom: 'Custom Era Description',
     scaleScope: 'Scale & Scope',
-    userRoleLabel: 'User Role in This World',
-    roleDetails: 'Role Details',
-    roleDetailsPlaceholder: 'Additional details about the user\'s role, title, connections...',
     toneThemes: 'Tone & Themes',
     tone: 'Tone / Atmosphere',
     themes: 'Key Themes',
@@ -364,14 +359,6 @@ var ERA_PRESETS = [
     { id: 'far_future', label: 'Far Future', range: '2200+ CE' },
     { id: 'timeless', label: 'Timeless / Mythical', range: 'Outside normal time' },
     { id: 'custom', label: 'Custom...', range: '' }
-];
-
-var USER_ROLES = [
-    { id: 'observer', label: '👁️ Observer', desc: 'Outsider watching events unfold, no special status' },
-    { id: 'participant', label: '🧑 Participant', desc: 'Ordinary member of this world, no special privileges' },
-    { id: 'keyplayer', label: '⭐ Key Player', desc: 'Important person with influence and connections' },
-    { id: 'ruler', label: '👑 Ruler / Leader', desc: 'Authority figure: king, president, faction leader' },
-    { id: 'godlike', label: '✨ Godlike / Transcendent', desc: 'Near-omnipotent entity, reality-bender' }
 ];
 
 var SCALE_LABELS = {
@@ -1093,11 +1080,6 @@ function getTargetEntryCount() {
     var min = parseInt(range[0]) || 15;
     var max = parseInt(range[1]) || 30;
     return Math.floor((min + max) / 2);
-}
-
-function getUserRoleText() {
-    var r = USER_ROLES.find(function (u) { return u.id === lbcData.userRole; });
-    return r ? (r.label + ' — ' + r.desc) : 'Participant';
 }
 
 /* ══════════════════════════════════════
@@ -3190,14 +3172,6 @@ function renderOverview($b) {
     h += '<span class="lbc-scale-label" id="lbc-scale-label">' + esc(sc.label + ' (' + sc.entries + ' ' + T('entriesWord') + ')') + '</span></div>';
     h += '<div class="lbc-scale-desc" id="lbc-scale-desc">' + esc(sc.desc) + '</div>';
 
-    h += '<div class="lbc-section-title">👤 ' + esc(T('userRoleLabel')) + '</div>';
-    h += '<div class="lbc-cat-chips">';
-    for (var r = 0; r < USER_ROLES.length; r++) {
-        var ur = USER_ROLES[r];
-        h += '<div class="lbc-cat-chip' + (lbcData.userRole === ur.id ? ' active' : '') + '" data-cat="__role__' + ur.id + '" title="' + esc(ur.desc) + '">' + ur.label + '</div>';
-    }
-    h += '</div>';
-    h += fld('userRoleDescription', T('roleDetails'), 'textarea', { rows: 2, placeholder: T('roleDetailsPlaceholder'), enhance: true });
 
     if (lbcData.templateData) {
         h += '<div class="lbc-template-info"><strong>📋 ' + esc(T('templateLoaded')) + ':</strong> ' + esc(lbcData.templateName) +
@@ -3209,10 +3183,6 @@ function renderOverview($b) {
     $(document).off('click', '[data-cat^="__type__"]').on('click', '[data-cat^="__type__"]', function () {
         lbcData.worldType = $(this).data('cat').replace('__type__', '');
         $('[data-cat^="__type__"]').removeClass('active'); $(this).addClass('active');
-    });
-    $(document).off('click', '[data-cat^="__role__"]').on('click', '[data-cat^="__role__"]', function () {
-        lbcData.userRole = $(this).data('cat').replace('__role__', '');
-        $('[data-cat^="__role__"]').removeClass('active'); $(this).addClass('active');
     });
     $(document).off('click', '.lbc-clear-template').on('click', '.lbc-clear-template', function () {
         lbcData.templateData = null; lbcData.templateName = ''; renderBody();
