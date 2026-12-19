@@ -249,6 +249,73 @@ def merge_pairs(c):
     user = requests()[-1]['messages'][1]['content']
     check('<entry title="Harbor">' in user, 'merge sources not wrapped')
 
+
+LEGACY = lambda name, cat, text, order=777: {'comment': name, 'key': [name.lower()], 'keysecondary': [], 'content': text, 'category': cat,
+    'constant': False, 'selective': False, 'order': order, 'position': 0, 'depth': 4, 'disable': False, 'probability': 100}
+
+def show_entries(c, entries, mode='simple'):
+    c.set_data({'entries': entries, 'editingEntryIdx': -1})
+    c.open_lbc(mode)
+    if mode == 'advanced':
+        c.page.click('.lbc-tab[data-tab="entries"]')
+
+@scenario
+def improve(c):
+    """✨ Improve rewrites a bloated legacy entry into a standard block; settings stay."""
+    reset()
+    show_entries(c, [LEGACY('Salt Market', 'Location', ('The market is very big and grand and old. ' * 120).strip())])
+    queue('<lore name="Salt Market" type="Location" keys="salt market, the market">\n*Salt Market is a raft bazaar.*\n- **Trades:** salvage\n</lore>')
+    c.page.click('.lbc-entry-enhance[data-idx="0"]')
+    c.wait_status('success')
+    e = c.lbc()['entries'][0]
+    check(e['content'].startswith('<lore name="Salt Market" type="Location">') and 'raft bazaar' in e['content'], e['content'][:80])
+    check(e['order'] == 777, 'order changed to %s' % e['order'])
+    check(e['key'] == ['salt market', 'the market'], 'keys %s' % e['key'])
+    user = requests()[-1]['messages'][1]['content']
+    check('80–250' in user, 'Improve prompt lacks the category target')
+    check('<entry title="Salt Market">' in user, 'current entry not sent wrapped')
+    check('significantly longer' not in user.lower() and 'much longer' not in user.lower(), 'still asks for longer text')
+
+@scenario
+def llm_edit(c):
+    """LLM Edit returns a whole block; the diff shows content; order untouched."""
+    reset()
+    show_entries(c, [LEGACY('Ashen Choir', 'Faction', '<lore name="Ashen Choir" type="Faction">\n*A cult.*\n</lore>')])
+    c.page.click('.lbc-entry-edit[data-idx="0"]')
+    c.page.click('#lbc-editor-llmedit')
+    c.page.fill('#lbc-le-instr', 'add that they meet at new moon')
+    queue('<lore name="Ashen Choir" type="Faction" keys="ashen choir, the choir">\n*A cult that meets at new moon.*\n</lore>')
+    c.page.click('#lbc-le-run')
+    c.page.wait_for_selector('#lbc-le-apply', state='visible', timeout=30000)
+    body = c.page.inner_text('#lbc-le-body')
+    check('content' in body and 'new moon' in body, 'diff lacks content change')
+    c.page.click('#lbc-le-apply')
+    e = c.lbc()['entries'][0]
+    check('new moon' in e['content'] and e['order'] == 777, 'apply failed: %s %s' % (e['content'][:60], e['order']))
+    sysmsg = requests()[-1]['messages'][0]['content']
+    check('REPLY FORMAT' in sysmsg, 'LLM Edit should use the lore system')
+
+@scenario
+def convert(c):
+    """Convert to standard: batch reply matched by ref, reviewed per entry."""
+    reset()
+    show_entries(c, [LEGACY('Old Guild', 'Faction', 'Guild text.', 660), LEGACY('Old Port', 'Location', 'Port text.', 560),
+                     LEGACY('Old Blade', 'Item / Artifact', 'Blade text.', 260)], mode='advanced')
+    queue('<lore name="Old Blade" type="Item / Artifact" keys="old blade" ref="2">\n*Blade std.*\n</lore>\n'
+          '<lore name="Old Guild" type="Faction" keys="old guild" ref="0">\n*Guild std.*\n</lore>\n'
+          '<lore name="Old Port" type="Location" keys="old port" ref="1">\n*Port std.*\n</lore>')
+    c.page.click('.lbc-convert-btn')
+    c.page.wait_for_selector('#lbc-cv-apply', state='visible', timeout=30000)
+    check(c.page.locator('.lbc-cv-cb').count() == 3, 'expected 3 proposals')
+    c.page.uncheck('.lbc-cv-cb[data-idx="1"]')
+    c.page.click('#lbc-cv-apply')
+    es = c.lbc()['entries']
+    check('Guild std.' in es[0]['content'] and es[0]['order'] == 660, 'entry 0 %s' % es[0]['content'][:40])
+    check(es[1]['content'] == 'Port text.', 'unticked entry changed')
+    check('Blade std.' in es[2]['content'], 'entry 2 not converted')
+    user = requests()[-1]['messages'][1]['content']
+    check('ref="0"' in user and 'ref="2"' in user, 'sources lack ref numbers')
+
 # ---------- runner ----------
 def main(names):
     if names == ['all']: names = list(SCENARIOS)
