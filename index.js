@@ -25,6 +25,7 @@ import {
     OPT as LBC_OPT, estTokens as lbcEstTokens, entryTokens as lbcEntryTokens, tierFor as lbcTierFor,
     standardIssues as lbcStandardIssues,
 } from './lib/wiring.js';
+import { STYLE_GUIDE_VERSION, DEFAULT_STYLE_GUIDE, DATA_GUIDE, FIELD_GUIDE, buildLoreSystem } from './lib/guides.js';
 
 /* ══════════════════════════════════════
    MODULE GLOBALS
@@ -35,7 +36,6 @@ var lbcSettings = null;
 var extSettings = null;
 var saveFn = null;
 var scriptModule = null;
-var genQuiet = null;
 var translateFn = null;
 
 /* ── State ── */
@@ -78,16 +78,33 @@ function E() { console.error.apply(console, ['[LBC]'].concat(Array.from(argument
 function esc(t) { var d = document.createElement('div'); d.textContent = t; return d.innerHTML; }
 
 /* ══════════════════════════════════════
-   genQuiet WRAPPER
+   LLM WRAPPER
    ══════════════════════════════════════ */
-async function lbcGenQuiet(prompt) {
+/* Every LLM call goes through here. generateRaw sends ONLY the system and user
+   messages below: no character card, persona, chat history, World Info, Author's
+   Note, main prompt or post-history instructions, and it runs no World Info scan. */
+function lbcRawGen() {
+    try {
+        var ctx = (window.SillyTavern && SillyTavern.getContext) ? SillyTavern.getContext() : null;
+        if (ctx && typeof ctx.generateRaw === 'function') return ctx.generateRaw;
+    } catch (e) {}
+    return (scriptModule && typeof scriptModule.generateRaw === 'function') ? scriptModule.generateRaw : null;
+}
+
+function lbcHasLLM() { return !!lbcRawGen(); }
+
+function lbcLoreSystem() {
+    return buildLoreSystem(lbcSettings && lbcSettings.styleGuide, lbcSettings && lbcSettings.characterLayout);
+}
+
+async function lbcGen(opts) {
+    var gen = lbcRawGen();
+    if (!gen) throw new Error(T('noLLM'));
+    var len = parseInt(opts.responseLength !== undefined ? opts.responseLength : (lbcSettings && lbcSettings.responseLength), 10);
     window._lbcOwnGeneration = true;
-    try { 
-        // Pass 'false' as the 2nd parameter to explicitly prevent SillyTavern 
-        // from injecting the System Prompt and User Persona into the background generation.
-        return await genQuiet(prompt, false); 
-    }
-    finally { setTimeout(function () { window._lbcOwnGeneration = false; }, 500); }
+    try {
+        return await gen({ systemPrompt: opts.system || '', prompt: opts.prompt || '', responseLength: (len > 0 ? len : null) });
+    } finally { setTimeout(function () { window._lbcOwnGeneration = false; }, 500); }
 }
 
 /* ══════════════════════════════════════
@@ -405,7 +422,6 @@ function canonicalizeCategory(cat) {
 var PROMPTS = {
     simpleGenerate:
         '[OOC: You are a LoreBook / World Info creation assistant for a roleplaying system.\n' +
-        'CRITICAL: IGNORE any existing user persona, user descriptions, or chat characters.\n\n' +
         'The user provides a brief world/setting idea. Create a COMPLETE set of lorebook entries.\n\n' +
         'USER IDEA:\n{{IDEA}}\n\n' +
         '{{TEMPLATE_BLOCK}}' +
@@ -426,7 +442,6 @@ var PROMPTS = {
 
     advancedGenerate:
         '[OOC: You are a LoreBook / World Info creation assistant. Generate entries based on these parameters.\n' +
-        'CRITICAL: IGNORE any existing user persona, user descriptions, or chat characters. Base everything ONLY on the WORLD PARAMETERS below.\n\n' +
         'WORLD PARAMETERS:\n{{WORLD_PARAMS}}\n\n' +
         '{{TEMPLATE_BLOCK}}' +
         '{{EXISTING_ENTRIES_BLOCK}}' +
@@ -498,7 +513,6 @@ var PROMPTS = {
 
     generateSingleEntry:
         '[OOC: Generate ONE detailed lorebook entry.\n' +
-        'CRITICAL: IGNORE any existing user persona, user descriptions, or chat characters. Create an entirely NEW and ORIGINAL entity that fits the WORLD.\n\n' +
         'WORLD:\n{{WORLD_PARAMS}}\n\n' +
         'ENTRY TYPE: {{ENTRY_TYPE}}\n{{SPECIFIC_HINT}}\n\n{{EXISTING_ENTRIES_BLOCK}}' +
         'JSON:\n{"comment":"Title — Category","key":["kw1","kw2"],"keysecondary":[],' +
@@ -529,7 +543,6 @@ var PROMPTS = {
 
     expandEntries:
         '[OOC: Generate {{COUNT}} NEW lorebook entries to fill gaps.\n' +
-        'CRITICAL: IGNORE any existing user persona, user descriptions, or chat characters. Create entirely NEW and ORIGINAL entries.\n\n' +
         'WORLD:\n{{WORLD_PARAMS}}\n\n' +
         'EXISTING:\n{{EXISTING_SUMMARY}}\n\nAvoid duplicates.\n\n' +
         'Each entry MUST have these exact JSON keys:\n' +
@@ -571,7 +584,6 @@ var PROMPTS = {
         '[OOC: You are a LoreBook / World Info librarian. Below is a numbered list of entries, each with its current category, ' +
         'its title and a snippet of its content. Many categories are inconsistent, duplicated, mislabeled, or in the wrong language. ' +
         'Your job is to assign the SINGLE best category to EACH entry.\n' +
-        'CRITICAL: IGNORE any user persona or chat characters. Judge ONLY by the entry title and content shown.\n\n' +
         'ALLOWED CATEGORIES (use these EXACT English strings, choose the best fit):\n' +
         '- ' + ENTRY_CATEGORIES.join('\n- ') + '\n\n' +
         'GUIDELINES:\n' +
@@ -608,7 +620,6 @@ var PROMPTS = {
 
     expandSpecificCategory:
         '[OOC: Generate {{COUNT}} NEW lorebook entries specifically for the category: "{{TARGET_CATEGORY}}".\n' +
-        'CRITICAL: IGNORE any existing user persona, user descriptions, or chat characters. Create entirely NEW and ORIGINAL entries.\n\n' +
         'WORLD CONTEXT:\n{{WORLD_PARAMS}}\n\n' +
         'EXISTING ENTRIES (Do not duplicate these):\n{{EXISTING_SUMMARY}}\n\n' +
         'TASK: Create {{COUNT}} completely NEW entries for the "{{TARGET_CATEGORY}}" category.\n\n' +
@@ -623,7 +634,6 @@ var PROMPTS = {
 
     lorebookFromLore:
         '[OOC: You are an expert LoreBook / World Info author. You are given SOURCE ENTRIES taken from the lorebook "{{SOURCE_WORLD}}". They are canon.\n' +
-        'CRITICAL: IGNORE any existing user persona, user descriptions, or chat characters. Work ONLY from the source entries and the task below.\n\n' +
         'SOURCE ENTRIES (canon — never contradict):\n{{SOURCE_ENTRIES}}\n\n' +
         'TASK: {{MODE_TASK}}\n' +
         '{{FOCUS_BLOCK}}' +
@@ -646,7 +656,6 @@ var PROMPTS = {
     mergeLorebooks:
         '[OOC: You are an expert LoreBook / World Info editor. You are given {{BOOK_COUNT}} separate lorebooks that cover related topics. ' +
         'Your job is to INTELLIGENTLY MERGE them into a SINGLE, coherent, harmonized lorebook.\n' +
-        'CRITICAL: IGNORE any existing user persona, user descriptions, or chat characters. Work ONLY from the lorebooks below.\n\n' +
         'SOURCE LOREBOOKS:\n{{SOURCE_BOOKS}}\n\n' +
         'MERGING RULES:\n' +
         '1. DEDUPLICATE: If two entries describe the same entity/concept/place/faction, combine them into ONE richer entry. Keep all unique facts from both, drop pure repetition.\n' +
@@ -674,7 +683,6 @@ var PROMPTS = {
     mergeAnalyze:
         '[OOC: You are a LoreBook / World Info analyst. Two lorebooks, A and B, are about to be merged. ' +
         'Below are compact digests of both (index | category | title | keys | opening text).\n' +
-        'CRITICAL: IGNORE any user persona or chat characters. Work ONLY on the data below.\n\n' +
         'LOREBOOK A: "{{NAME_A}}"\n{{DIGEST_A}}\n\n' +
         'LOREBOOK B: "{{NAME_B}}"\n{{DIGEST_B}}\n\n' +
         'PAIRS ALREADY MATCHED MECHANICALLY (by key/title overlap):\n{{KNOWN_PAIRS}}\n\n' +
@@ -695,7 +703,6 @@ var PROMPTS = {
     mergePair:
         '[OOC: You are an expert LoreBook / World Info editor. Below are {{PAIR_COUNT}} PAIRS of entries. ' +
         'In each pair, VERSION A and VERSION B describe the same entity/concept but come from two different lorebooks being merged.\n' +
-        'CRITICAL: IGNORE any user persona or chat characters. Work ONLY on the entries below.\n\n' +
         '{{PAIRS_BLOCK}}\n\n' +
         'For EACH pair produce ONE merged entry:\n' +
         '- Keep ALL unique facts from both versions; drop pure repetition.\n' +
@@ -716,7 +723,12 @@ var PROMPTS = {
 var LBC_DEFAULTS = {
     enabled: true,
     showButton: true,
-    panelPosition: 'right'
+    panelPosition: 'right',
+    responseLength: 4096,          // tokens per extension call; 0 = use the connection preset
+    characterLayout: 'condensed',  // NPC Forge layout for generated characters: condensed | full
+    styleGuide: DEFAULT_STYLE_GUIDE,
+    styleGuideVersion: STYLE_GUIDE_VERSION,
+    styleGuideEdited: false
 };
 
 /* ══════════════════════════════════════
@@ -734,7 +746,7 @@ async function initLBC() {
         buildSettingsPanel();
         buildChatButton();
         exposeLBCApi();
-        L('Ready! quiet:', !!genQuiet, 'translate:', !!translateFn);
+        L('Ready! quiet:', !!lbcHasLLM(), 'translate:', !!translateFn);
     } catch (e) { E('Init:', e); }
 }
 
@@ -746,7 +758,6 @@ async function loadModules() {
     } catch (e) { E('ext.js:', e.message); }
     try {
         scriptModule = await import('../../../../script.js');
-        if (typeof scriptModule.generateQuietPrompt === 'function') genQuiet = scriptModule.generateQuietPrompt;
     } catch (e) { E('script.js:', e.message); }
 }
 
@@ -758,12 +769,28 @@ function loadSettings() {
             if (extSettings[LBC_MODULE][k[i]] === undefined) extSettings[LBC_MODULE][k[i]] = LBC_DEFAULTS[k[i]];
         }
         lbcSettings = extSettings[LBC_MODULE];
+        migrateStyleGuide();
     } else {
         lbcSettings = Object.assign({}, LBC_DEFAULTS);
     }
 }
 
 function saveSett() { if (saveFn) saveFn(); }
+
+/* An unedited style guide follows the default; an edited one is kept and the
+   user is told once that a newer default exists. */
+function migrateStyleGuide() {
+    if ((lbcSettings.styleGuideVersion || 0) >= STYLE_GUIDE_VERSION) return;
+    if (!lbcSettings.styleGuideEdited) {
+        lbcSettings.styleGuide = DEFAULT_STYLE_GUIDE;
+    } else {
+        setTimeout(function () {
+            if (window.toastr) toastr.info('LoreBook Creator has a new default style guide. Yours was kept; use "Restore default" in its settings to switch.', 'LoreBook Creator', { timeOut: 12000 });
+        }, 3000);
+    }
+    lbcSettings.styleGuideVersion = STYLE_GUIDE_VERSION;
+    saveSett();
+}
 
 /* ══════════════════════════════════════
    TRANSLATION SYSTEM
@@ -1113,7 +1140,7 @@ async function translateFieldIfNeeded(value) {
    ══════════════════════════════════════ */
 
 async function doSimpleGenerate() {
-    if (!genQuiet) throw new Error(T('noLLM'));
+    if (!lbcHasLLM()) throw new Error(T('noLLM'));
     var idea = lbcData.simpleIdea.trim();
     if (!idea) throw new Error(T('ideaEmpty'));
 
@@ -1121,7 +1148,7 @@ async function doSimpleGenerate() {
         .replace('{{IDEA}}', idea)
         .replace('{{TEMPLATE_BLOCK}}', getTemplateBlock());
 
-    var raw = await lbcGenQuiet(prompt);
+    var raw = await lbcGen({ system: lbcLoreSystem(), prompt: prompt });
     var data = parseJSON(raw);
     if (!data) throw new Error('Failed to parse LLM response.');
 
@@ -1142,7 +1169,7 @@ async function doSimpleGenerate() {
 }
 
 async function doAdvancedGenerate() {
-    if (!genQuiet) throw new Error(T('noLLM'));
+    if (!lbcHasLLM()) throw new Error(T('noLLM'));
     var params = gatherWorldParams();
     if (params === '(No details — be creative)') throw new Error(T('fillParams'));
 
@@ -1154,7 +1181,7 @@ async function doAdvancedGenerate() {
         .replace('{{USER_ROLE}}', getUserRoleText())
         .replace('{{USER_ROLE_DESC}}', lbcData.userRoleDescription ? ('Role context: ' + lbcData.userRoleDescription) : '');
 
-    var raw = await lbcGenQuiet(prompt);
+    var raw = await lbcGen({ system: lbcLoreSystem(), prompt: prompt });
     var data = parseJSON(raw);
     if (!data || !data.entries) throw new Error('Failed to parse LLM response.');
 
@@ -1167,12 +1194,12 @@ async function doAdvancedGenerate() {
    Useful after importing an existing LoreBook: fills in worldName, type, era,
    tone, factions, history, core rules, etc. Locked fields are never overwritten. */
 async function doReconstructWorld() {
-    if (!genQuiet) throw new Error(T('noLLM'));
+    if (!lbcHasLLM()) throw new Error(T('noLLM'));
     if (!lbcData.entries.length) throw new Error(T('noEntriesToReconstruct'));
 
     var prompt = PROMPTS.reconstructWorld.replace('{{ENTRIES_SUMMARY}}', getExistingEntriesSummary());
 
-    var raw = await lbcGenQuiet(prompt);
+    var raw = await lbcGen({ system: DATA_GUIDE, prompt: prompt });
     var data = parseJSON(raw);
     if (!data) throw new Error('Failed to parse reconstruction.');
 
@@ -1220,7 +1247,7 @@ async function doReconstructWorld() {
    answer onto a canonical built-in (or a kept custom category). Only the category
    field changes — titles, keys and content are left untouched. */
 async function doAutoCategorize() {
-    if (!genQuiet) throw new Error(T('noLLM'));
+    if (!lbcHasLLM()) throw new Error(T('noLLM'));
     if (!lbcData.entries.length) throw new Error(T('noEntriesToCategorize'));
 
     // Build a compact, indexed list. Use the original (untranslated) text where
@@ -1236,7 +1263,7 @@ async function doAutoCategorize() {
 
     var prompt = PROMPTS.autoCategorize.replace('{{ENTRIES_LIST}}', list);
 
-    var raw = await lbcGenQuiet(prompt);
+    var raw = await lbcGen({ system: DATA_GUIDE, prompt: prompt });
     var data = parseJSON(raw);
     if (!data) throw new Error('Failed to parse categorization.');
 
@@ -1276,7 +1303,7 @@ async function doAutoCategorize() {
 }
 
 async function doGenerateField(fieldKey, fieldLabel) {
-    if (!genQuiet) throw new Error(T('noLLM'));
+    if (!lbcHasLLM()) throw new Error(T('noLLM'));
     var savedValue = lbcData[fieldKey];
     lbcData[fieldKey] = '';
     var context = gatherContext();
@@ -1286,7 +1313,7 @@ async function doGenerateField(fieldKey, fieldLabel) {
         .replace('{{CONTEXT}}', context)
         .replace('{{OPTIONS_HINT}}', '');
 
-    var raw = await lbcGenQuiet(prompt);
+    var raw = await lbcGen({ system: FIELD_GUIDE, prompt: prompt });
     var value = raw.trim().replace(/^["'`]+|["'`]+$/g, '').trim();
     value = await translateFieldIfNeeded(value);
     lbcData[fieldKey] = value;
@@ -1294,7 +1321,7 @@ async function doGenerateField(fieldKey, fieldLabel) {
 }
 
 async function doEnhanceField(fieldKey, fieldLabel) {
-    if (!genQuiet) throw new Error(T('noLLM'));
+    if (!lbcHasLLM()) throw new Error(T('noLLM'));
     var context = gatherContext();
     var currentText = lbcData[fieldKey] || '';
 
@@ -1302,14 +1329,14 @@ async function doEnhanceField(fieldKey, fieldLabel) {
         var genPrompt = '[OOC: Generate detailed content for the world parameter "{{FIELD_NAME}}".\n\nCONTEXT:\n{{CONTEXT}}\n\nWrite a detailed, artistic entry. Output ONLY the text.]'
             .replace('{{FIELD_NAME}}', fieldLabel)
             .replace('{{CONTEXT}}', context);
-        var rawGen = await lbcGenQuiet(genPrompt);
+        var rawGen = await lbcGen({ system: FIELD_GUIDE, prompt: genPrompt });
         lbcData[fieldKey] = await translateFieldIfNeeded(rawGen.trim());
     } else {
         var prompt = PROMPTS.enhanceField
             .replace('{{CONTEXT}}', context)
             .replace('{{FIELD_NAME}}', fieldLabel)
             .replace('{{CURRENT_TEXT}}', currentText);
-        var raw = await lbcGenQuiet(prompt);
+        var raw = await lbcGen({ system: FIELD_GUIDE, prompt: prompt });
         var cleanRaw = raw.trim().replace(/^["'`]+|["'`]+$/g, '').trim();
         lbcData[fieldKey] = await translateFieldIfNeeded(cleanRaw);
     }
@@ -1317,7 +1344,7 @@ async function doEnhanceField(fieldKey, fieldLabel) {
 }
 
 async function doAddMoreField(fieldKey, fieldLabel) {
-    if (!genQuiet) throw new Error(T('noLLM'));
+    if (!lbcHasLLM()) throw new Error(T('noLLM'));
     var context = gatherContext();
     var currentText = lbcData[fieldKey] || '';
 
@@ -1330,7 +1357,7 @@ async function doAddMoreField(fieldKey, fieldLabel) {
         .replace('{{FIELD_NAME}}', fieldLabel)
         .replace('{{CURRENT_TEXT}}', currentText);
     
-    var raw = await lbcGenQuiet(prompt);
+    var raw = await lbcGen({ system: FIELD_GUIDE, prompt: prompt });
     var cleanRaw = raw.trim().replace(/^["'`]+|["'`]+$/g, '').trim();
     var translatedNew = await translateFieldIfNeeded(cleanRaw);
     
@@ -1339,7 +1366,7 @@ async function doAddMoreField(fieldKey, fieldLabel) {
 }
 
 async function doGenerateAllFields() {
-    if (!genQuiet) throw new Error(T('noLLM'));
+    if (!lbcHasLLM()) throw new Error(T('noLLM'));
     var seedParts = [];
     if (lbcData.simpleIdea) seedParts.push('Idea: ' + lbcData.simpleIdea);
     if (lbcData.worldType) {
@@ -1365,7 +1392,7 @@ async function doGenerateAllFields() {
         .replace('{{CONTEXT}}', seedContext)
         .replace('{{LOCKED_BLOCK}}', getLockedBlock());
 
-    var raw = await lbcGenQuiet(prompt);
+    var raw = await lbcGen({ system: DATA_GUIDE, prompt: prompt });
     var data = parseJSON(raw);
     if (!data) throw new Error('Failed to parse LLM response.');
 
@@ -1404,7 +1431,7 @@ async function doGenerateAllFields() {
 }
 
 async function doGenerateSingleEntry(category, hint) {
-    if (!genQuiet) throw new Error(T('noLLM'));
+    if (!lbcHasLLM()) throw new Error(T('noLLM'));
     var orderHint = 100; var posHint = 0;
     if (category === 'Core Rule') { orderHint = 900; posHint = 4; }
     else if (category === 'Core Concept') { orderHint = 250; posHint = 0; }
@@ -1420,7 +1447,7 @@ async function doGenerateSingleEntry(category, hint) {
         .replace('{{ORDER_HINT}}', String(orderHint))
         .replace('{{POSITION_HINT}}', String(posHint));
 
-    var raw = await lbcGenQuiet(prompt);
+    var raw = await lbcGen({ system: lbcLoreSystem(), prompt: prompt });
     var data = parseJSON(raw);
     if (!data || !data.content) throw new Error('Failed to parse entry.');
     var entry = normalizeEntry(data);
@@ -1471,7 +1498,7 @@ function buildParentsBlock(idxs) {
 }
 
 async function doGenerateFromParents(idx) {
-    if (!genQuiet) throw new Error(T('noLLM'));
+    if (!lbcHasLLM()) throw new Error(T('noLLM'));
     var e = lbcData.entries[idx];
     if (!e) throw new Error('Entry not found.');
     var parents = edParentIdxs();
@@ -1492,7 +1519,7 @@ async function doGenerateFromParents(idx) {
         .replace('{{DRAFT_BLOCK}}', draft.length ? draft.join('\n') : '(nothing yet — invent freely within the parents\' canon)')
         .replace('{{EXISTING_ENTRIES_BLOCK}}', getExistingEntriesBlock());
 
-    var raw = await lbcGenQuiet(prompt);
+    var raw = await lbcGen({ system: lbcLoreSystem(), prompt: prompt });
     var data = parseJSON(raw);
     if (!data || !data.content) throw new Error('Failed to parse entry.');
 
@@ -1517,7 +1544,7 @@ async function doGenerateFromParents(idx) {
 var LBC_EDIT_KEYS = ['comment', 'key', 'keysecondary', 'content', 'category', 'constant', 'selective', 'order', 'position', 'depth'];
 
 async function doLLMEditEntry(idx, instruction) {
-    if (!genQuiet) throw new Error(T('noLLM'));
+    if (!lbcHasLLM()) throw new Error(T('noLLM'));
     var e = lbcData.entries[idx];
     if (!e) throw new Error('Entry not found.');
 
@@ -1555,7 +1582,7 @@ async function doLLMEditEntry(idx, instruction) {
         'If the instruction changes nothing, respond with {}.\n' +
         'ONLY valid JSON, no commentary!]';
 
-    var raw = await lbcGenQuiet(prompt);
+    var raw = await lbcGen({ system: DATA_GUIDE, prompt: prompt });
     var data = parseJSON(raw);
     if (!data) throw new Error('Failed to parse LLM response.');
 
@@ -1677,7 +1704,7 @@ function lbcShowLLMEditModal(idx) {
 }
 
 async function doRegenerateEntry(idx) {
-    if (!genQuiet) throw new Error(T('noLLM'));
+    if (!lbcHasLLM()) throw new Error(T('noLLM'));
     var entry = lbcData.entries[idx];
     if (!entry) throw new Error('Entry not found.');
     var origEntry = Object.assign({}, entry);
@@ -1688,7 +1715,7 @@ async function doRegenerateEntry(idx) {
         .replace('{{WORLD_PARAMS}}', gatherWorldParams())
         .replace('{{CURRENT_ENTRY}}', JSON.stringify(origEntry, null, 2));
 
-    var raw = await lbcGenQuiet(prompt);
+    var raw = await lbcGen({ system: lbcLoreSystem(), prompt: prompt });
     var data = parseJSON(raw);
     if (!data || !data.content) throw new Error('Failed to parse regenerated entry.');
     lbcData.entries[idx] = normalizeEntry(data);
@@ -1697,7 +1724,7 @@ async function doRegenerateEntry(idx) {
 }
 
 async function doEnhanceEntry(idx) {
-    if (!genQuiet) throw new Error(T('noLLM'));
+    if (!lbcHasLLM()) throw new Error(T('noLLM'));
     var entry = lbcData.entries[idx];
     if (!entry) throw new Error('Entry not found.');
 
@@ -1724,7 +1751,7 @@ async function doEnhanceEntry(idx) {
             content: origEntry.content
         }, null, 2));
 
-    var raw = await lbcGenQuiet(prompt);
+    var raw = await lbcGen({ system: lbcLoreSystem(), prompt: prompt });
     var data = parseJSON(raw);
     if (!data || !data.content) throw new Error('Failed to parse enhanced entry.');
 
@@ -1741,7 +1768,7 @@ async function doEnhanceEntry(idx) {
 }
 
 async function doExpandEntries(count) {
-    if (!genQuiet) throw new Error(T('noLLM'));
+    if (!lbcHasLLM()) throw new Error(T('noLLM'));
     count = count || 5;
     
     var promptStr;
@@ -1759,7 +1786,7 @@ async function doExpandEntries(count) {
             .replace('{{COUNT}}', String(count));
     }
 
-    var raw = await lbcGenQuiet(promptStr);
+    var raw = await lbcGen({ system: lbcLoreSystem(), prompt: promptStr });
     var data = parseJSON(raw);
     if (!data || !data.entries) throw new Error('Failed to parse expansion.');
     var newEntries = normalizeEntries(data.entries);
@@ -1805,7 +1832,7 @@ function buildMergeSourceBlock(books) {
    `books` is an array of { name, entries }. Replaces lbcData.entries with the
    merged result and updates worldName/worldDescription. */
 async function doMergeLorebooks(books) {
-    if (!genQuiet) throw new Error(T('noLLM'));
+    if (!lbcHasLLM()) throw new Error(T('noLLM'));
     if (!books || books.length < 2) throw new Error(T('mergeNeedTwo'));
 
     var total = books.reduce(function (n, bk) { return n + (bk.entries ? bk.entries.length : 0); }, 0);
@@ -1815,7 +1842,7 @@ async function doMergeLorebooks(books) {
         .replace('{{BOOK_COUNT}}', String(books.length))
         .replace('{{SOURCE_BOOKS}}', buildMergeSourceBlock(books));
 
-    var raw = await lbcGenQuiet(prompt);
+    var raw = await lbcGen({ system: lbcLoreSystem(), prompt: prompt });
     var data = parseJSON(raw);
     if (!data || !data.entries || !Array.isArray(data.entries) || !data.entries.length)
         throw new Error(T('mergeFailed'));
@@ -2159,7 +2186,7 @@ function lbcLangLine(entryLists) {
 
 async function lbcMGAnalyze() {
     if (lbcBusy || !lbcMG || !lbcMG.A || !lbcMG.B) return;
-    if (!genQuiet) { lbcMGStatus(T('noLLM'), true); return; }
+    if (!lbcHasLLM()) { lbcMGStatus(T('noLLM'), true); return; }
     lbcBusy = true;
     var $b = $('#lbc-mg-analyze').prop('disabled', true).html('<i class="fa-solid fa-circle-notch fa-spin"></i> ' + esc(T('mgAnalyzing')));
     lbcMGStatus(T('mgAnalyzing'));
@@ -2178,7 +2205,7 @@ async function lbcMGAnalyze() {
             .replace('{{KNOWN_PAIRS}}', known)
             .replace('{{LANG_LINE}}', lbcLangLine([A, B]));
 
-        var raw = await lbcGenQuiet(prompt);
+        var raw = await lbcGen({ system: DATA_GUIDE, prompt: prompt });
         var data = parseJSON(raw);
         if (!data) throw new Error(T('mergeFailed'));
 
@@ -2227,7 +2254,7 @@ async function lbcMGExecute() {
     lbcMG.onlyB.forEach(function (i) { if (lbcMG.incB[i] !== false) out.push(B[i]); });
 
     if (!out.length && !toMerge.length) { lbcMGStatus(T('mgNothing'), true); return; }
-    if (toMerge.length && !genQuiet) { lbcMGStatus(T('noLLM'), true); return; }
+    if (toMerge.length && !lbcHasLLM()) { lbcMGStatus(T('noLLM'), true); return; }
     if (lbcData.entries.length && !lbcMG.A.isCurrent && !lbcMG.B.isCurrent) {
         if (!confirm(T('mgReplaceConfirm'))) return;
     }
@@ -2262,7 +2289,7 @@ async function lbcMGExecute() {
                 .replace('{{PAIRS_BLOCK}}', block)
                 .replace('{{LANG_LINE}}', lbcLangLine([batchEntries]));
 
-            var raw = await lbcGenQuiet(prompt);
+            var raw = await lbcGen({ system: lbcLoreSystem(), prompt: prompt });
             var data = parseJSON(raw);
             var got = {};
             var arr = data && Array.isArray(data.merged) ? data.merged
@@ -2326,7 +2353,7 @@ async function lbcMGExecute() {
 
 async function lbcMGFullLLM() {
     if (lbcBusy || !lbcMG || !lbcMG.A || !lbcMG.B) return;
-    if (!genQuiet) { lbcMGStatus(T('noLLM'), true); return; }
+    if (!lbcHasLLM()) { lbcMGStatus(T('noLLM'), true); return; }
     if (!confirm(T('mgFullConfirm'))) return;
     lbcBusy = true;
     var $b = $('#lbc-mg-full').prop('disabled', true).html('<i class="fa-solid fa-circle-notch fa-spin"></i>');
@@ -3545,6 +3572,12 @@ function buildSettingsPanel() {
     h += '<hr>';
     h += '<div class="lbc-srow"><label>Panel Position</label><select id="lbc-s-pos" class="text_pole" style="max-width:200px"><option value="right">Right Drawer</option><option value="center">Center Modal</option></select></div>';
     h += '<hr>';
+    h += '<div class="lbc-srow"><label for="lbc-s-len">Response length (tokens, 0 = use preset)</label><input type="number" id="lbc-s-len" class="text_pole" min="0" step="256" style="max-width:120px"></div>';
+    h += '<div class="lbc-srow"><label for="lbc-s-layout">Character layout</label><select id="lbc-s-layout" class="text_pole" style="max-width:200px"><option value="condensed">Condensed</option><option value="full">Full</option></select></div>';
+    h += '<div class="lbc-srow" style="flex-direction:column;align-items:stretch"><label for="lbc-s-guide">Style guide (sent with every lore-writing request)</label>' +
+        '<textarea id="lbc-s-guide" class="text_pole" rows="10" style="font-family:monospace;font-size:11px"></textarea>' +
+        '<input type="button" class="menu_button" id="lbc-s-guide-reset" value="Restore default" style="align-self:flex-start;margin-top:4px"></div>';
+    h += '<hr>';
     h += '<div class="lbc-srow"><input type="button" class="menu_button" id="lbc-s-open" value="Open LoreBook Creator"></div>';
     h += '<small style="opacity:.4;display:block;margin-top:6px;font-size:11px">Create World Info lorebooks with LLM. Simple & Advanced modes. Template support. Translation via Chat Translation extension.</small>';
     h += '</div></div></div>';
@@ -3554,6 +3587,16 @@ function buildSettingsPanel() {
     $('#lbc-s-btn').prop('checked', lbcSettings.showButton).on('change', function () { lbcSettings.showButton = this.checked; saveSett(); syncBtn(); });
     $('#lbc-s-pos').val(lbcSettings.panelPosition).on('change', function () { lbcSettings.panelPosition = this.value; saveSett(); applyPanelPosition(); });
     $('#lbc-s-open').on('click', function () { togglePanel(true); });
+    $('#lbc-s-len').val(lbcSettings.responseLength).on('input', function () {
+        var v = parseInt(this.value, 10); lbcSettings.responseLength = (isNaN(v) || v < 0) ? 0 : v; saveSett();
+    });
+    $('#lbc-s-layout').val(lbcSettings.characterLayout).on('change', function () { lbcSettings.characterLayout = this.value; saveSett(); });
+    $('#lbc-s-guide').val(lbcSettings.styleGuide).on('input', function () {
+        lbcSettings.styleGuide = this.value; lbcSettings.styleGuideEdited = (this.value !== DEFAULT_STYLE_GUIDE); saveSett();
+    });
+    $('#lbc-s-guide-reset').on('click', function () {
+        lbcSettings.styleGuide = DEFAULT_STYLE_GUIDE; lbcSettings.styleGuideEdited = false; $('#lbc-s-guide').val(DEFAULT_STYLE_GUIDE); saveSett();
+    });
 }
 
 
@@ -3875,7 +3918,6 @@ function lbcAutoFix(opts) {
 PROMPTS.optimizeKeys =
     '[OOC: You are a SillyTavern World Info / LoreBook OPTIMIZER. You are not writing lore. ' +
     'You are fixing keyword targeting so entries fire at the right time and stop blowing the token budget.\n' +
-    'CRITICAL: IGNORE any user persona or chat character. Work ONLY on the data below.\n\n' +
     'HOW SILLYTAVERN ACTIVATION WORKS:\n' +
     '- An entry activates when any "key" appears in recent chat. A common word (e.g. "man", "club", "size") ' +
     'therefore fires constantly and wastes the budget.\n' +
@@ -3916,7 +3958,7 @@ function lbcBuildDigest(indices) {
 }
 
 async function lbcLLMOptimize() {
-    if (!genQuiet) throw new Error(T('noLLM'));
+    if (!lbcHasLLM()) throw new Error(T('noLLM'));
     if (!lbcData.entries.length) throw new Error(T('noEntriesToOptimize'));
 
     var audit = lbcAudit();
@@ -3949,7 +3991,7 @@ async function lbcLLMOptimize() {
             .replace('{{ISSUES}}', issueText || '(none)')
             .replace('{{DIGEST}}', lbcBuildDigest(slice));
 
-        var raw = await lbcGenQuiet(prompt);
+        var raw = await lbcGen({ system: DATA_GUIDE, prompt: prompt });
         var data = parseJSON(raw);
         if (!data) continue;
 
@@ -4233,7 +4275,7 @@ function lbcShowFromLoreModal(payload) {
 
 async function lbcRunFromLore() {
     if (!lbcFLState || lbcBusy) return;
-    if (!genQuiet) { $('#lbc-fl-status').text(T('noLLM')); return; }
+    if (!lbcHasLLM()) { $('#lbc-fl-status').text(T('noLLM')); return; }
 
     var picked = lbcFLState.entries.filter(function (e, i) { return !lbcFLState.off[i]; });
     if (!picked.length) { $('#lbc-fl-status').text(T('flNoSources')); return; }
@@ -4253,7 +4295,7 @@ async function lbcRunFromLore() {
     var $b = $('#lbc-fl-gen').prop('disabled', true).html('<i class="fa-solid fa-circle-notch fa-spin"></i> ' + esc(T('flBuilding')));
     $('#lbc-fl-status').text('');
     try {
-        var raw = await lbcGenQuiet(prompt);
+        var raw = await lbcGen({ system: lbcLoreSystem(), prompt: prompt });
         var data = parseJSON(raw);
         if (!data || !data.entries || !Array.isArray(data.entries) || !data.entries.length)
             throw new Error(T('flFailed'));
